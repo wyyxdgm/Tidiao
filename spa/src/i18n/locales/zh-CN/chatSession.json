@@ -1,6 +1,12 @@
 {
   "chatSession": {
     "llmConfigDefaultLabel": "默认（按解析链）",
-    "llmConfigPlatformTag": "[平台]"
+    "llmConfigPlatformTag": "[平台]",
+    "favAddTitle": "收藏会话",
+    "favRemoveTitle": "取消收藏",
+    "favAddTitleBar": "收藏会话",
+    "favRemoveTitleBar": "取消收藏会话",
+    "favFailed": "收藏失败",
+    "favFailedMsg": "收藏失败: {msg}"
   }
 }

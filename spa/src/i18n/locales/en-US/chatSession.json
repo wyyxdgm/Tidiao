@@ -1,6 +1,12 @@
 {
   "chatSession": {
     "llmConfigDefaultLabel": "Default (resolution chain)",
-    "llmConfigPlatformTag": "[Platform]"
+    "llmConfigPlatformTag": "[Platform]",
+    "favAddTitle": "Favorite session",
+    "favRemoveTitle": "Unfavorite",
+    "favAddTitleBar": "Favorite session",
+    "favRemoveTitleBar": "Unfavorite session",
+    "favFailed": "Failed to favorite",
+    "favFailedMsg": "Failed to favorite: {msg}"
   }
 }

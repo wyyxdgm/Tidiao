@@ -541,6 +541,10 @@ export interface TaskTrimmed {
   project_id: string | null;
   version_id: string | null;
   owner_id: string | null;
+  // v57 user_favorites 派生字段: 1 = 当前用户已收藏, 0 = 未收藏. 按 x-user-id
+  //   现算 (EXISTS 子查询), 不落 tasks 表. 可选字段 — 老调用方手动构造
+  //   TaskTrimmed 时不用补; 只有 listTasksPage 带出.
+  is_favorite?: number;
   deleted_at: string | null;
   cost_usd: number | null;
   updated_at: string;

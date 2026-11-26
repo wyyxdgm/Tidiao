@@ -21,7 +21,7 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type PropType } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { get, post, HttpError } from '@/api/http';
+import { get, post, del, HttpError } from '@/api/http';
 import { createTaskStreamSubscription } from '@/composables/useTaskStream';
 import { useToast } from '@/composables/useToast';
 import { useLlmConfigOptions } from '@/composables/useLlmConfigOptions';
@@ -43,6 +43,7 @@ import TaskEvaluationBar from '@/components/TaskEvaluationBar.vue';
 import TaskMetaChips from '@/components/TaskMetaChips.vue';
 import { parseDbTime } from '@/lib/datetime';
 import { displayProjectName } from '@/lib/project-display';
+import { favoriteStateOf, withFavoriteOverride } from '@/lib/task-favorite';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -77,6 +78,8 @@ interface TaskTrimmed {
   project_id: string | null;
   version_id: string | null;
   owner_id: string | null;
+  /** 列表接口 (/api/tasks/page) 按 x-user-id 现算的收藏态: 1/0. */
+  is_favorite?: number | boolean | null;
   deleted_at: string | null;
   cost_usd: number | null;
   updated_at: string;
@@ -124,6 +127,8 @@ interface TaskDetail {
   /** R143 五轮 SPA 端口化: /goal / /loop slash command 复用当前 task 的
        version 归属. 后端 API 已暴露, 只是 ChatView 接口未声明. */
   version_id: string | null;
+  /** GET /api/tasks/[id] 按 x-user-id 返回的收藏态. */
+  is_favorite?: number | boolean | null;
   deleted_at: string | null;
   cost_usd: number | null;
   context_tokens?: number | null;
@@ -933,6 +938,51 @@ const selectedTask = computed<TaskTrimmed | null>(() => {
   return liveTasks.value.find((t) => t.id === selectedTaskId.value) ?? null;
 });
 
+/* 收藏 (v57 user_favorites) — 会话列表行 + 操作栏共用.
+   服务端行值 is_favorite + 本地乐观覆盖: 点星立即反馈, 请求失败回滚 + toast.
+   列表数据来自 /api/tasks/page, 已按 x-user-id 带 is_favorite=1/0. */
+const favoriteOverrides = ref<Record<string, boolean>>({});
+const favoritePending = ref<Set<string>>(new Set());
+
+const selectedTaskFavorite = computed<boolean>(() => {
+  if (!selectedTaskId.value) return false;
+  const detail = taskDetail.value?.id === selectedTaskId.value ? taskDetail.value : null;
+  return favoriteStateOf(detail ?? selectedTask.value, favoriteOverrides.value);
+});
+
+async function toggleTaskFavorite(taskId: string): Promise<void> {
+  if (favoritePending.value.has(taskId)) return;
+  const row = taskDetail.value?.id === taskId
+    ? taskDetail.value
+    : liveTasks.value.find((t) => t.id === taskId);
+  const current = favoriteStateOf(row, favoriteOverrides.value);
+  const next = !current;
+  favoriteOverrides.value = withFavoriteOverride(favoriteOverrides.value, taskId, next);
+  if (taskDetail.value?.id === taskId) taskDetail.value.is_favorite = next ? 1 : 0;
+  favoritePending.value.add(taskId);
+  try {
+    if (next) await post(`/api/tasks/${taskId}/favorite`, {});
+    else await del(`/api/tasks/${taskId}/favorite`);
+  } catch (e) {
+    favoriteOverrides.value = withFavoriteOverride(favoriteOverrides.value, taskId, current);
+    if (taskDetail.value?.id === taskId) taskDetail.value.is_favorite = current ? 1 : 0;
+    if (e instanceof HttpError) toast.error(t('chatSession.favFailedMsg', { msg: e.message }));
+    else toast.error(t('chatSession.favFailed'));
+  } finally {
+    favoritePending.value.delete(taskId);
+  }
+}
+
+function onToggleFavorite(): void {
+  if (selectedTaskId.value) void toggleTaskFavorite(selectedTaskId.value);
+}
+
+/** 列表行收藏星 tooltip — v-for 作用域里行变量 t 遮罩 i18n 的 t (同 statusLabel
+    helper 的由来), 走本 helper 转发翻译. */
+function favRowTitle(fav: boolean): string {
+  return fav ? t('chatSession.favRemoveTitle') : t('chatSession.favAddTitle');
+}
+
 /** 桌面态 sm+ 用 CSS 高度 (用户拖拽过), 移动端 < 640px 让 auto-resize effect 直接
    操纵 el.style.height (避免 iOS Safari field-sizing 不可靠). 这里始终给像素值,
    CSS 端 sm: 端接 max-height: 400, min-height: 60. */
@@ -1320,21 +1370,35 @@ export const TaskTranscriptEmbed = defineComponent({
       </div>
       <div class="cv-list-body">
         <div v-if="liveTasks.length === 0" class="cv-list-empty">{{ t('tasks.chat.emptyList') }}</div>
-        <button
+        <div
           v-for="t in liveTasks"
           :key="t.id"
-          type="button"
-          :class="['cv-task-item', { 'cv-task-item-active': selectedTaskId === t.id }]"
-          @click="selectTask(t.id)"
+          class="cv-task-row"
         >
-          <span class="cv-task-title">{{ t.title }}</span>
-          <!-- R217: global chat 列表项标会话归属 (项目 › 版本), item 高一点可接受 -->
-          <span v-if="showScopeLine" class="cv-task-scope">{{ scopeLabelOf(t.project_id, t.version_id) }}</span>
-          <span class="cv-task-meta">
-            <span :class="['cv-task-status', `cv-task-status--${t.status}`]">{{ statusLabel(t.status) }}</span>
-            <span class="cv-task-time">{{ formatUpdatedAt(t.updated_at) }}</span>
-          </span>
-        </button>
+          <button
+            type="button"
+            :class="['cv-task-item', { 'cv-task-item-active': selectedTaskId === t.id }]"
+            @click="selectTask(t.id)"
+          >
+            <span class="cv-task-title">{{ t.title }}</span>
+            <!-- R217: global chat 列表项标会话归属 (项目 › 版本), item 高一点可接受 -->
+            <span v-if="showScopeLine" class="cv-task-scope">{{ scopeLabelOf(t.project_id, t.version_id) }}</span>
+            <span class="cv-task-meta">
+              <span :class="['cv-task-status', `cv-task-status--${t.status}`]">{{ statusLabel(t.status) }}</span>
+              <span class="cv-task-time">{{ formatUpdatedAt(t.updated_at) }}</span>
+            </span>
+          </button>
+          <!-- 收藏入口: hover 浮出, 已收藏常驻金黄. 与行按钮同层 (不嵌套 button),
+               点星不触发选中会话. -->
+          <button
+            type="button"
+            class="cv-fav-btn"
+            :class="{ 'cv-fav-btn-on': favoriteStateOf(t, favoriteOverrides) }"
+            :title="favRowTitle(favoriteStateOf(t, favoriteOverrides))"
+            :aria-pressed="favoriteStateOf(t, favoriteOverrides)"
+            @click.stop="toggleTaskFavorite(t.id)"
+          >{{ favoriteStateOf(t, favoriteOverrides) ? '★' : '☆' }}</button>
+        </div>
       </div>
       <!-- 列宽拖动手柄 -->
       <div
@@ -1410,6 +1474,8 @@ export const TaskTranscriptEmbed = defineComponent({
           :search-open="searchOpen"
           :search-query="searchQuery"
           :eval-open="evalOpen"
+          show-favorite
+          :favorite="selectedTaskFavorite"
           :display-mode-mode="displayMode"
           :display-mode-label="displayModeLabel"
           :display-mode-icon="DISPLAY_MODE_ICONS[displayMode]"
@@ -1417,6 +1483,7 @@ export const TaskTranscriptEmbed = defineComponent({
           @toggle-search="onToggleSearch"
           @clear-search="onClearSearch"
           @toggle-eval="evalOpen = !evalOpen"
+          @toggle-favorite="onToggleFavorite"
           @open-fork="onOpenFork"
           @cycle-display-mode="cycleDisplayMode"
         >
@@ -1874,6 +1941,56 @@ export const TaskTranscriptEmbed = defineComponent({
   color: var(--color-text-muted, #6b7280);
 }
 
+/* 收藏星与行按钮同层: wrapper 定位, 星绝对浮在右上角 (不嵌套 button). */
+.cv-task-row {
+  position: relative;
+  display: flex;
+}
+
+.cv-task-row > .cv-task-item {
+  width: 100%;
+}
+
+.cv-fav-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted, #9ca3af);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
+}
+
+.cv-task-row:hover .cv-fav-btn,
+.cv-fav-btn:focus-visible,
+.cv-fav-btn-on {
+  opacity: 1;
+}
+
+.cv-fav-btn:hover {
+  background: var(--tw-gray-100);
+  color: #f59e0b;
+}
+
+/* 已收藏常驻金黄 — 与任务详情页 TaskHeader ★ (#f59e0b amber-500) 同色. */
+.cv-fav-btn-on {
+  color: #f59e0b;
+}
+
+/* 触屏无 hover → 半透明常驻, 让收藏入口可发现. */
+@media (hover: none) {
+  .cv-fav-btn { opacity: 0.65; }
+}
+
 .cv-task-item {
   display: flex;
   flex-direction: column;
@@ -1898,6 +2015,8 @@ export const TaskTranscriptEmbed = defineComponent({
 }
 
 .cv-task-title {
+  /* 给右上角收藏星留位, 长标题不压到星上. */
+  padding-right: 22px;
   font-size: 13px;
   font-weight: 500;
   color: var(--color-text, #111827);

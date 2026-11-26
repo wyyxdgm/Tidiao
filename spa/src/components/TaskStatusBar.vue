@@ -54,6 +54,11 @@ interface Props {
   /** 评分条 (master 2100-2112 同款 ⭐ toggle, 仅 completed/rejected). */
   evalOpen: boolean;
 
+  /** 收藏星 (v57 user_favorites) — 仅 ChatView 嵌入时开 (详情页收藏在
+      TaskHeader 标题旁, 这里再放重复). 列表行收藏状态由父级现算后传入. */
+  showFavorite?: boolean;
+  favorite?: boolean;
+
   /** 显示模式图标 + 标签 (master 2133-2145 同款, 工具栏按钮按 mode 三色). */
   displayModeMode: 'text-only' | 'all' | 'expanded';
   displayModeLabel: string;
@@ -66,6 +71,8 @@ const props = withDefaults(defineProps<Props>(), {
   versionId: null,
   /** R217v6: 聊天模式嵌入 (ChatView) 传入 → 「聊天视图」链接换成「任务视图」. */
   taskViewHref: null,
+  showFavorite: false,
+  favorite: false,
 });
 
 const emit = defineEmits<{
@@ -76,6 +83,7 @@ const emit = defineEmits<{
   (e: 'toggle-search'): void;
   (e: 'clear-search'): void;
   (e: 'toggle-eval'): void;
+  (e: 'toggle-favorite'): void;
   (e: 'open-fork'): void;
   (e: 'cycle-display-mode'): void;
 }>();
@@ -268,6 +276,9 @@ function onToggleSearch(): void {
 function onToggleEval(): void {
   emit('toggle-eval');
 }
+function onToggleFavorite(): void {
+  emit('toggle-favorite');
+}
 function onOpenFork(): void {
   emit('open-fork');
 }
@@ -301,6 +312,10 @@ function onToggleSearchFromMenu(): void {
 }
 function onToggleEvalFromMenu(): void {
   emit('toggle-eval');
+  closeMoreMenu();
+}
+function onToggleFavoriteFromMenu(): void {
+  emit('toggle-favorite');
   closeMoreMenu();
 }
 function onOpenForkFromMenu(): void {
@@ -382,6 +397,18 @@ function onCycleDisplayModeFromMenu(): void {
           @click="onToggleSearch"
         >
           🔍
+        </button>
+        <!-- 收藏会话 (v57) — 仅 ChatView 嵌入时出现; 详情页收藏在 TaskHeader. -->
+        <button
+          v-if="props.showFavorite"
+          type="button"
+          class="tsb-tbtn"
+          :class="props.favorite ? 'tsb-tbtn-active-amber' : ''"
+          :title="props.favorite ? t('chatSession.favRemoveTitleBar') : t('chatSession.favAddTitleBar')"
+          :aria-pressed="props.favorite"
+          @click="onToggleFavorite"
+        >
+          {{ props.favorite ? '★' : '☆' }}
         </button>
         <button
           v-if="canEval"
@@ -470,6 +497,15 @@ function onCycleDisplayModeFromMenu(): void {
           @click="onToggleSearchFromMenu"
         >
           <span>🔍</span><span>{{ t('tasks.statusBar.searchMessages') }}</span>
+        </button>
+        <button
+          v-if="props.showFavorite"
+          type="button"
+          class="tsb-more-item"
+          @click="onToggleFavoriteFromMenu"
+        >
+          <span>{{ props.favorite ? '★' : '☆' }}</span>
+          <span>{{ props.favorite ? t('chatSession.favRemoveTitle') : t('chatSession.favAddTitle') }}</span>
         </button>
         <button
           v-if="canEval"

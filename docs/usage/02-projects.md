@@ -218,6 +218,7 @@
   4. **切换 project/version**：右栏顶部 pill 点开 → picker（原生 `<select>`）→ 选新项目/版本 → URL filter 同步刷新。
   5. **顶部 chrome 折叠**（仅版本页）：header 右侧「收起 / 展开」toggle → 大标题 + 过滤排收起/展开，偏好持久化 `localStorage['version-chrome-open-v1']`（默认收起；R217v7 起 BoardPage 自带 toggle 已删，只剩这一份入口）。
   6. **移动端**：`md` 以下断点左栏/右栏切换成上下叠层，「返回列表」按钮回到左栏选 task。
+  7. **收藏会话**：左栏会话行右上角 hover 浮出 ☆（已收藏常驻金黄 ★），点星只切换收藏、不切会话；聊天上方操作栏也有 ★/☆。收藏后可在全局看板筛选行勾「★ 只看收藏」过滤（服务端 `?favorite=true`，多设备一致）。
 - **关键实现**：
   - `spa/src/views/chat/ChatView.vue`（MVP 1649 行；粘贴/拖拽/附件/输入/Picker 全包，scoped CSS）。
   - `spa/src/views/GlobalBoard.vue`：ViewMode 加 `'chat'`，5 模式（cards/list/grouped/kanban/chat）；`chatActiveProject` / `chatActiveVersion` 派生自 filter state；`chatInitialTaskId` 读 URL `?taskId`（B351），`onChatTaskCreated` 按 status 落 active/terminal 数组（B367），`onChatProjectChange` / `onChatVersionChange` 同步 filter URL（B366）。

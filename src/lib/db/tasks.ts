@@ -958,6 +958,12 @@ export function listTasksPage(
       tasks.priority, tasks.type, tasks.model, tasks.resolved_model,
       tasks.llm_config_id, tasks.resolved_config_id, tasks.tags,
       tasks.project_id, tasks.version_id, tasks.owner_id, tasks.deleted_at,
+      -- v57 收藏派生列: 按当前用户现算 (不落 tasks 表), 走 idx_fav_user 索引.
+      -- 注意: 占位符在 WHERE 之前 → 调用方 .all() 必须先绑 ownerId 再绑 WHERE params.
+      EXISTS (
+        SELECT 1 FROM user_favorites uf
+        WHERE uf.user_id = ? AND uf.task_id = tasks.id
+      ) AS is_favorite,
       tasks.cost_usd, tasks.updated_at,
       tasks.auto_approve, tasks.context_tokens, tasks.context_max,
       tasks.awaiting_owner_review, tasks.awaiting_markers, tasks.dispatched_by_task_id,
@@ -982,7 +988,14 @@ export function listTasksPage(
     LIMIT ? OFFSET ?
   `;
 
-  const items = db.prepare(pageSql).all(...params, limit, offset) as TaskTrimmed[];
+  // 参数顺序: SELECT 里的 is_favorite 占位符最先出现 → ownerId 必须排第一,
+  // 再跟 WHERE params, 最后 limit/offset (SQLite 位置绑定, 错位静默查错行).
+  const items = db.prepare(pageSql).all(
+    filter.ownerId,
+    ...params,
+    limit,
+    offset
+  ) as TaskTrimmed[];
 
   return {
     items,
