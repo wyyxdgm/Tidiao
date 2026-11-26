@@ -101,6 +101,18 @@
 
 **owner 隔离**：读写删都校验项目归属，非 owner 一律 404；admin 不豁免写。
 
+#### 概览备注派发（选中句子 → 备注 → 派任务闭环）
+
+| Method | Path | 说明 |
+|--------|------|------|
+| POST | /api/projects/[id]/overview-dispatch | 概览页选中的一句 + 用户备注 → 组装成任务派发给该项目。body `{quote, note}`（quote ≤2000 / note ≤4000 字符，超限 400 **不截断**）。服务端现读概览全文组装 prompt（含「任务收尾回写概览」硬指令，agent 用 `$AO_TOKEN` curl 概览 API 闭环）。返回 201 `{task:{id,title,status,type}, started, project_id}`；`started=false` = 任务已建但启动失败可手动 start。错误码：`QUOTE_REQUIRED` / `NOTE_REQUIRED` / `QUOTE_TOO_LONG` / `NOTE_TOO_LONG` / `OVERVIEW_NOT_FOUND`(404) / `QUOTA_BLOCKED`(403)。任务 `tags=["overview-note"]` + `metadata.source_overview={quote,note,dispatched_at}` 溯源 |
+
+```bash
+curl -X POST https://dao.example.com/api/projects/$PID/overview-dispatch \
+  -H "Cookie: session=$AO_TOKEN" -H "Content-Type: application/json" \
+  -d '{"quote":"灰度要不要提到 30%？","note":"可以，提到 30%，更新概览"}'
+```
+
 **0 新 migration**：复用 v511 已有的 `project_configs` 表（`key = overview_md`），只是新开一组端点 —— 不改 schema。
 
 **配置示例 (curl)**:

@@ -428,6 +428,18 @@
   - 前端：`spa/src/components/ProjectOverviewPanel.vue`（面板）+ `spa/src/views/ProjectDetailView.vue`（tab 容器）；链接规则共享 `spa/src/lib/wiki-markdown.ts`（与 Wiki 页同一份真相，改一处两边生效），单测 `spa/src/lib/wiki-markdown.test.ts`（28 条）。
   - CLI：`scripts/ao-overview.sh`（`ao overview` 子命令已注册进 `scripts/ao` 的 COMMANDS 表）。
 
+### 功能点：选中句子派任务（概览备注闭环）
+
+- **是什么**：概览页（只读态）**鼠标选中一句话** → 弹出浮层 → 输入备注或回答 → 点「派发任务」→ 系统把「概览全文 + 选中句 + 备注」组装成一个任务派发给该项目，并立即启动。任务 agent 结束前会把结论**回写进概览**（改对应条目/追加一行），形成「看板 → 任务 → 看板」闭环。
+- **怎么用**：项目详情页概览 tab（只读态）→ 拖选任意文字 → 浮层里写备注（如「可以，提到 30%」「这事办完了吗」）→「派发任务」→ 成功后浮层显示任务标题，可点「查看任务」跳详情。
+- **任务会拿到什么**：概览全文（上下文）+ 你选中的原句 + 你的备注（备注可以是执行指令，也可以是对概览中待办/问题的回答，agent 自己判断）。收尾指令要求 agent：只做必要增量更新概览、不整段重写、不动凭据区、结论里写明改了哪几行。
+- **注意**：
+  - 只支持**桌面鼠标选区**；移动端/触屏请用「➕ 新建任务」。编辑态（textarea）不会触发浮层。
+  - quote ≤2000 / note ≤4000 字符，超限 400 拒绝（不截断）。
+  - 派发的任务会看到概览全文（含凭据区）——与 `ao overview show` 同口径，仅 owner 自己（或其派发链）可见。
+  - 任务带 `overview-note` 标签 + `metadata.source_overview`（选中句/备注快照），可追溯。
+- **实现原理（开发者参考）**：后端 `src/app/api/projects/[id]/overview-dispatch/route.ts`（prompt 组装 + createTask + startTask，模式同 requirements auto-dispatch；测试 25 条）；前端浮层在 `spa/src/components/ProjectOverviewPanel.vue`（选区 mouseup 检测 + Teleport 浮层）。
+
 ## 常见问题
 
 **Q: 怎么让某个版本不再自动派发任务？**
