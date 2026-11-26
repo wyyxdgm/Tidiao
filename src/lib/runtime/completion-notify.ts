@@ -53,6 +53,27 @@ function parseDbTime(s: string): Date {
   return new Date(iso.endsWith("Z") ? iso : iso + "Z");
 }
 
+// 功能: 从 tasks.metadata 挑一条现成的人话总结, 给飞书完成通知拼「干了啥」一行.
+// 关注点: 纯读缓存零 LLM 成本 —— reviewing 落库时 warmCardSummaryForTask/
+//   warmResultLayersForTask 已预热生成; card_summary_v6 (干啥/有啥用两行) 优先,
+//   缺则回退 result_layers_v3.brief (L1 概览) 截 120 字; 都没有返回 null,
+//   通知保持只有图的原样, 不硬凑.
+export function pickPlainSummaryFromMetadata(
+  meta: Record<string, unknown>,
+): string | null {
+  const card = meta.card_summary_v6 as { what?: unknown; why?: unknown } | undefined;
+  const what =
+    card && typeof card.what === "string" ? card.what.trim() : "";
+  if (what) {
+    const why = card && typeof card.why === "string" ? card.why.trim() : "";
+    return why ? `干了啥：${what}；有啥用：${why}` : `干了啥：${what}`;
+  }
+  const layers = meta.result_layers_v3 as { brief?: unknown } | undefined;
+  const brief =
+    layers && typeof layers.brief === "string" ? layers.brief.trim() : "";
+  return brief ? `干了啥：${brief.slice(0, 120)}` : null;
+}
+
 /**
  * 功能: completion auto-send. 查 task 最近 windowMinutes 内 agent_generated 图,
  *   拼飞书 post 富文本 (标题 + N 张外链 + overflow 链接), 调 sendFeishuWebhook.
@@ -117,6 +138,11 @@ export async function summarizeCompletionAttachments(
     const mdLines: string[] = [
       `📷 **${task.title || taskId.slice(0, 8)}** 已生成 ${recent.length} 张图`,
     ];
+    // 人话总结行 (平台级「收尾必说人话」审计补缺): 复用预热缓存, 没有就跳过.
+    const plain = pickPlainSummaryFromMetadata(meta);
+    if (plain) {
+      mdLines.push(`📝 ${plain}`);
+    }
     for (const a of target) {
       mdLines.push(`![${a.filename}](${baseUrl}/api/attachments/${a.id})  \n*${a.filename}*`);
     }

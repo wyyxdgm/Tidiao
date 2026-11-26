@@ -341,9 +341,19 @@ export function registerAttachmentFromPath(
   }
 
   // 2. 越界校验: realSource 必须在 cwd 子树 或 uploads 子树下
+  //    allowedDirs 也要 realpath: macOS 的 /var → /private/var symlink 会让
+  //    tmpdir 形态的 task.cwd 与 realSource 前缀对不上 (所有带附件测试 Mac 全挂).
+  //    realpath 对不存在路径抛错 → 容错回退 resolve (uploadsDir 常未创建).
   const cwd = resolveTaskCwd(task as any);
   const uploadsDir = path.join(ORCHESTRATOR_HOME, "uploads", ownerId, task.id);
-  const allowedDirs = [path.resolve(cwd), path.resolve(uploadsDir)];
+  const realpathSafe = (p: string): string => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const allowedDirs = [realpathSafe(cwd), realpathSafe(uploadsDir)];
   const allowed = allowedDirs.some(
     (d) => realSource.startsWith(d + path.sep) || realSource === d,
   );

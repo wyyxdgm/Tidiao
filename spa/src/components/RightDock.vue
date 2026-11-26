@@ -761,7 +761,7 @@ function onCheckpointCreated(): void {
           </button>
           <div v-if="subOpen['outcome']" class="rd-sub-body">
             <div v-if="task.result">
-              <div class="rd-sub-label">result</div>
+              <div class="rd-sub-label">{{ t('plainSummary.resultLabel') }}</div>
               <pre class="rd-outcome">{{ task.result }}</pre>
             </div>
             <div v-if="task.error" :class="task.result ? 'rd-margin-top' : ''">

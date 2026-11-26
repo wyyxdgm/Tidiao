@@ -975,6 +975,8 @@ export function listTasksPage(
       COALESCE(SUBSTR(tasks.prompt, -150), '') AS prompt_preview,
       COALESCE(SUBSTR(tasks.result, 1, 150), '') AS result_preview,
       COALESCE(SUBSTR(tasks.error, 1, 200), '') AS error_preview,
+      json_extract(tasks.metadata, '$.card_summary_v6.what') AS card_what,
+      json_extract(tasks.metadata, '$.card_summary_v6.why') AS card_why,
       CASE WHEN tasks.status = 'rejected' THEN 'cancelled' ELSE tasks.status END AS status,
       tasks.priority, tasks.type, tasks.model, tasks.resolved_model,
       tasks.llm_config_id, tasks.resolved_config_id, tasks.tags,

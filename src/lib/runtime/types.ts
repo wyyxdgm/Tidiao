@@ -588,4 +588,9 @@ export interface TaskTrimmed {
   queued_order: number | null;
   // v531: 排队原因人话串 — 与 Task.queued_reason 同语义, 排队卡片副标题显示.
   queued_reason: string | null;
+  // 平台级「收尾必说人话」审计补缺: listTasksPage 投影从 metadata 抽的 LLM 卡片
+  //   摘要 (card_summary_v6), 看板卡片正文优先展示它, 回退 result_preview 原文.
+  //   可选字段 (旧调用方手动构造 TaskTrimmed 不用补), 缓存缺失时为 null.
+  card_what?: string | null;
+  card_why?: string | null;
 }

@@ -19,6 +19,7 @@ import { createProject } from "./projects";
 import { createTask } from "./tasks";
 import { listTasksPage } from "./tasks";
 import { updateTaskStatus } from "./tasks";
+import { mutateTaskMetadata } from "./tasks";
 import { createRequirement, updateRequirement } from "./requirements";
 
 let tmpDir: string;
@@ -146,6 +147,33 @@ describe("listTasksPage: projection shape", () => {
 
     expect(items[0].result_preview.length).toBe(150);
     expect(items[0].result_preview.startsWith("R".repeat(150))).toBe(true);
+  });
+});
+
+// 平台级「收尾必说人话」审计补缺: 投影从 metadata 抽 LLM 卡片摘要 (card_summary_v6),
+// 看板卡片正文优先展示人话, 回退 result_preview. 断言三点: 有缓存抽得到 what/why;
+// 无缓存是 NULL 不是 undefined 报错; metadata 全文仍然不进投影 (payload 红线).
+describe("listTasksPage: card_what/card_why projection (人话摘要)", () => {
+  it("extracts card_summary_v6 from metadata; null when absent; never leaks metadata", () => {
+    const withCard = createTask({ title: "has-card", prompt: "x", project_id: projectId });
+    mutateTaskMetadata(withCard.id, (m) => {
+      m.card_summary_v6 = {
+        what: "给官网加了热榜轮播卡片",
+        why: "访客首屏就能看完热榜不用翻页",
+        result_len: 100,
+        at: "2026-11-14T00:00:00.000Z",
+      };
+    });
+    createTask({ title: "no-card", prompt: "x", project_id: projectId });
+
+    const { items } = listTasksPage({ statusGroup: "all", ownerId });
+    const byTitle = Object.fromEntries(items.map((t) => [t.title, t]));
+    expect(byTitle["has-card"].card_what).toBe("给官网加了热榜轮播卡片");
+    expect(byTitle["has-card"].card_why).toBe("访客首屏就能看完热榜不用翻页");
+    expect(byTitle["no-card"].card_what).toBeNull();
+    expect(byTitle["no-card"].card_why).toBeNull();
+    // metadata 全文 (checkpoint 流等大字段) 仍然不进投影
+    expect((byTitle["has-card"] as unknown as Record<string, unknown>).metadata).toBeUndefined();
   });
 });
 

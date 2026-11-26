@@ -131,6 +131,9 @@ interface TaskTrimmed {
   awaiting_reason: string | null;
   queued_order: number | null;
   queued_reason: string | null;
+  /** LLM 卡片摘要 (metadata.card_summary_v6, 后端投影抽取); 缺失为 null → 正文回退 result_preview */
+  card_what?: string | null;
+  card_why?: string | null;
 }
 
 interface TasksPageResponse {
@@ -1017,10 +1020,24 @@ function formatUpdatedAt(iso: string): string {
 }
 
 function buildHoverTooltip(task: TaskTrimmed): string {
-  const text = (task.result_preview && task.result_preview.trim())
+  // 人话摘要优先 (平台级「收尾必说人话」): 卡片摘要缺了才回退原文 preview.
+  const plain = task.card_what
+    ? (task.card_why
+        ? t('plainSummary.cardWhatWhy', { what: task.card_what, why: task.card_why })
+        : t('plainSummary.cardWhat', { what: task.card_what }))
+    : ((task.result_preview && task.result_preview.trim())
+      || (task.prompt_preview && task.prompt_preview.trim())
+      || task.title);
+  return plain.slice(0, 300);
+}
+
+// 功能: 看板卡片正文一行 — 优先 LLM 人话摘要 (card_what), 缺失回退原文 preview.
+function cardPreviewLine(task: TaskTrimmed): string {
+  const text = task.card_what?.trim()
+    || (task.result_preview && task.result_preview.trim())
     || (task.prompt_preview && task.prompt_preview.trim())
-    || task.title;
-  return text.slice(0, 300);
+    || '';
+  return text.slice(0, 100);
 }
 
 function parseAwaitingMarkers(json: string | null, awaitingOwnerReview: number): AwaitingMarker[] {
@@ -1870,7 +1887,7 @@ useTaskEventSource('/api/events', onGlobalEvent, () => {
                 <h3 :class="['gb-card-title', { 'gb-card-title-strike': !!t.deleted_at }]">
                   {{ t.title }}
                 </h3>
-                <p class="gb-card-preview">{{ t.prompt_preview.slice(0, 100) }}</p>
+                <p class="gb-card-preview">{{ cardPreviewLine(t) }}</p>
               </router-link>
 
               <div class="gb-card-meta">

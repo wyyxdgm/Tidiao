@@ -1,0 +1,8 @@
+{
+  "plainSummary": {
+    "resultLabel": "result · raw agent output, untranslated (plain-language version in the Summary panel above)",
+    "canvasFallback": "The AI summary wasn't generated this time (it retries automatically on next open). Raw excerpt below:",
+    "cardWhatWhy": "What: {what} | Why it matters: {why}",
+    "cardWhat": "What: {what}"
+  }
+}

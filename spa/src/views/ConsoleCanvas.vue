@@ -1217,7 +1217,10 @@ async function dispatchControl(): Promise<void> {
                   <p v-else-if="layersStateOf(detailModal.id) === 'loading'" class="layer-pending">
                     {{ t('misc.console.layerPending') }}
                   </p>
-                  <p v-else class="layer-brief layer-fallback">{{ modalBody.result }}</p>
+                  <template v-else>
+                    <p class="layer-pending">{{ t('plainSummary.canvasFallback') }}</p>
+                    <p class="layer-brief layer-fallback">{{ modalBody.result }}</p>
+                  </template>
                 </div>
               </div>
               <div class="layer" :class="{ open: layerOpen.details }">

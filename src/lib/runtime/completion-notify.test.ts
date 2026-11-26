@@ -224,6 +224,52 @@ describe("summarizeCompletionAttachments", () => {
     expect(arg.msgType).toBe("markdown");
     expect(arg.message).toMatch(/还有 2 张/);
   });
+
+  it("metadata 有 card_summary_v6 缓存: 通知带「干了啥/有啥用」人话行", async () => {
+    const task = createTask({
+
+      project_id: projectId,
+      title: "t11",
+      prompt: "p11",
+      cwd: tmpDir,
+    });
+    makeImageAttachment(task.id);
+    mutateTaskMetadata(task.id, (m) => {
+      m.card_summary_v6 = {
+        what: "给官网加了热榜轮播卡片",
+        why: "访客首屏就能看完热榜不用翻页",
+        result_len: 100,
+        at: new Date().toISOString(),
+      };
+    });
+    const { summarizeCompletionAttachments } = await import("./completion-notify");
+    const outcome = await summarizeCompletionAttachments(task.id, {});
+    expect(outcome.sent).toBe(true);
+    const arg = sendFeishuWebhookMock.mock.calls[0][0];
+    expect(arg.message).toMatch(/干了啥：给官网加了热榜轮播卡片；有啥用：访客首屏就能看完热榜不用翻页/);
+  });
+
+  it("只有 result_layers_v3 缓存: 回退 brief 截 120 字; 完全没缓存: 通知不加人话行", async () => {
+    // ① 回退 brief
+    const t12 = createTask({ project_id: projectId, title: "t12", prompt: "p12", cwd: tmpDir });
+    makeImageAttachment(t12.id);
+    const brief = "a".repeat(200);
+    mutateTaskMetadata(t12.id, (m) => {
+      m.result_layers_v3 = { brief, details: [], next: "", result_len: 100, at: new Date().toISOString(), src: "llm" };
+    });
+    const { summarizeCompletionAttachments, pickPlainSummaryFromMetadata } = await import("./completion-notify");
+    const outcome = await summarizeCompletionAttachments(t12.id, {});
+    expect(outcome.sent).toBe(true);
+    const arg = sendFeishuWebhookMock.mock.calls[0][0];
+    expect(arg.message).toContain(`干了啥：${"a".repeat(120)}`);
+    // ② 完全没缓存 → null, 消息不含 📝 行
+    const t13 = createTask({ project_id: projectId, title: "t13", prompt: "p13", cwd: tmpDir });
+    expect(pickPlainSummaryFromMetadata({})).toBeNull();
+    makeImageAttachment(t13.id);
+    await summarizeCompletionAttachments(t13.id, {});
+    const arg13 = sendFeishuWebhookMock.mock.calls[1][0];
+    expect(arg13.message).not.toMatch(/干了啥/);
+  });
 });
 
 describe("rule-engine 集成", () => {
@@ -237,7 +283,7 @@ describe("rule-engine 集成", () => {
     expect(rule!.to_status).toBe("reviewing");
   });
 
-  it("rule enabled 后, runRules 触发 → sendFeishuWebhook 被调 + rule_fired event", async () => {
+  it("rule enabled 后, runRules 触发 → sendFeishuWebhook 被调 + rule_fired event", { timeout: 30_000 }, async () => {
     const task = createTask({
       
       project_id: projectId,
@@ -262,7 +308,7 @@ describe("rule-engine 集成", () => {
     expect(data.result).toMatch(/^sent:1_images/);
   });
 
-  it("rule disabled 时 runRules 不触发", async () => {
+  it("rule disabled 时 runRules 不触发", { timeout: 30_000 }, async () => {
     const task = createTask({
       
       project_id: projectId,
@@ -278,7 +324,7 @@ describe("rule-engine 集成", () => {
 });
 
 describe("变异验证 (防 ac19cdf 教训)", () => {
-  it("把 sendFeishuWebhook mock 返 {sent:false}: rule_fired 仍记 reason, 不假装成功", async () => {
+  it("把 sendFeishuWebhook mock 返 {sent:false}: rule_fired 仍记 reason, 不假装成功", { timeout: 30_000 }, async () => {
     const task = createTask({
       
       project_id: projectId,

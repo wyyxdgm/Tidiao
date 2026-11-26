@@ -137,3 +137,8 @@ A：`notify` skill 在仓内 `.claude/skills/`（git 跟踪）。把仓 clone �
 
 **Q：飞书机器人能 @ 人 / 发图片 / 发卡片吗？**
 A：v47 只支持纯文本 + 简单 markdown。@人 / 富卡片 / 图片是另一个体系（tenant access token + 应用机器人），见 `docs/plans/notify-v47-handoff.md` §4 的扩展候选。
+
+## 功能点：任务完成自动发图 + 人话总结（R121；2026-11-14 补人话行）
+
+- **是什么**：任务 result → reviewing 落库时，内置规则 `completion-auto-send-images`（**默认关闭**，opt-in）查该任务最近 30 分钟内 agent 生成的图片附件，向用户配的飞书群机器人发一条 markdown 通知：`📷 标题 已生成 N 张图` + 图片外链（≤9 张，超出给 chat 链接）+ **`📝 干了啥：…；有啥用：…` 一行人话总结**（2026-11-14「收尾必说人话」审计补缺——读任务完成时后台预热好的 `card_summary_v6` 缓存，零额外 LLM 成本；缓存缺失时回退 `result_layers_v3.brief` 截 120 字，都没有则不加这行，通知保持只有图的原样）。已发过通过 `metadata.completion_notified_at` 去重；发送失败不标重试标记，允许下次再发。无图任务不发（`skip_if_empty` 默认 true）。
+- **实现**：`src/lib/runtime/completion-notify.ts`（`summarizeCompletionAttachments` + `pickPlainSummaryFromMetadata`），由 rule-engine `summarize_completion_attachments` 分支在 reviewing 转换时触发。测试 `completion-notify.test.ts`（含人话行/回退/无缓存三态）。

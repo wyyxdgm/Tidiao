@@ -208,6 +208,11 @@
   - 未版本化任务仍受项目 cwd 约束
   - R51.11 kanban reorder 的 endpoint body 是 `{orders: [{id, order}, ...]}`（master route 实际定义），spec 提到的 `{task_id, before_task_id, status}` 不存在，已纠正。
 
+### 功能点：全局看板卡片正文优先人话摘要（2026-11-14「收尾必说人话」审计补缺）
+
+- **是什么**：`/global` 全局看板的任务卡片正文一行，从「result 原文截 100 字」（黑话裸奔）升级为**优先展示 LLM 卡片摘要**（`card_summary_v6.what`，任务完成时预热生成的人话「干啥」行），hover tooltip 升级为「干啥: … ｜ 有啥用: …」；缓存缺失（老任务/生成失败）自动回退原文 preview，行为向后兼容。
+- **实现**：`listTasksPage` 投影 SQL 加 `json_extract(tasks.metadata,'$.card_summary_v6.what/why')` 两列（`card_what`/`card_why`，metadata 全文仍不进投影）；`TaskTrimmed` 加可选字段；`GlobalBoard.vue` `cardPreviewLine()` / `buildHoverTooltip()` 优先取摘要。契约测试 `tasks-page-projection.test.ts`。
+
 ### 功能点：Chat 视图模式（R53）
 
 - **是什么**：在版本页 / 全局看板 / 未版本化页均可切换到「聊天」视图模式，把任务列表以 chat 形式重新组织：左侧为当前 scope 内的任务列表（可拖拽调宽），右侧为「新建聊天」输入区或选中任务的预览，输入区支持粘贴/拖拽/选取文件附件 + 高级配置（Effort / 最大轮次 / 自动审批）。MVP 单会话版：同 scope 的所有 task 视为一个会话，不支持 chat list 多会话切换、不支持 opencode 模型单独选择（R55+ 留）。

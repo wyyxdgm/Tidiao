@@ -1,0 +1,8 @@
+{
+  "plainSummary": {
+    "resultLabel": "result · agent 原文未翻译（人话版看上方「总结」面板）",
+    "canvasFallback": "AI 总结这次没生成出来（下次打开会自动重试），以下是原文摘录：",
+    "cardWhatWhy": "干啥: {what} ｜ 有啥用: {why}",
+    "cardWhat": "干啥: {what}"
+  }
+}
