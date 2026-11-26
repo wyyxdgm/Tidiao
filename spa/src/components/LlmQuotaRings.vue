@@ -25,6 +25,8 @@
 //     距离 = 快慢差距 (填充越过刻度 = 烧超速, 没追上刻度 = 富余);
 //   圈 = 单环 — 弧 = 用量 (判定色), 环上径向小杠 = 时间已过角度 (同一个几何编码);
 //   数字不变: 用 x% / 时 y% 两个都写.
+// DeepSeek (2026-11-20 迭代): 余额型供应商 — 预付费递减, 无周期窗口 → 快慢判定
+//   不适用, 不进聚合圈; popover 独立行 (badge D) 显示 金额 + ✅可用/⛔余额不足.
 // i18n (Tidiao 移植): 用户可见文案全部走 vue-i18n (locales/<lang>/llmQuota.json);
 //   后端 error message / owner_label 的 email 前缀与项目名是数据, 原样透传不翻.
 // 关注点: 10min 轮询 + popover 手动刷新; 时间%/判定/聚合每 60s 本地重算 (不重拉
@@ -299,17 +301,29 @@ const laneTotal = computed(() =>
   llmQuotas.value.filter((q) => q.supported && q.used_pct !== null && !q.error).length
 );
 
-/** 环心字母: GLM→G, MiniMax→M, 其他→?. */
+/** 环心字母: GLM→G, MiniMax→M, DeepSeek→D, 其他→?. */
 function badgeOf(q: LlmQuotaEntry): string {
   if (q.provider === 'glm') return 'G';
   if (q.provider === 'minimax') return 'M';
+  if (q.provider === 'deepseek') return 'D';
   return '?';
+}
+
+/** 余额型 (DeepSeek) 行: 按量计费无周期窗口, 不进聚合圈, 只出金额+可用性. */
+function isBalanceLane(q: LlmQuotaEntry): boolean {
+  return q.balance_amount !== null;
 }
 
 // ---- popover 行排序: 可用(周余量降序) → 5h 用完(周余量降序) → 不支持/失败垫底 ----
 
 const sortedQuotas = computed(() => {
-  const rank = (q: LlmQuotaEntry): number => (isUsable(q) ? 0 : isVetoed(q) ? 1 : 2);
+  // rank: 周可用 0 → 5h 否决 1 → 余额型可用 2 → 余额不足 3 → 不支持/失败 4
+  const rank = (q: LlmQuotaEntry): number => {
+    if (isUsable(q)) return 0;
+    if (isVetoed(q)) return 1;
+    if (isBalanceLane(q)) return q.balance_available ? 2 : 3;
+    return 4;
+  };
   return [...llmQuotas.value].sort(
     (a, b) =>
       rank(a) - rank(b) ||
@@ -426,8 +440,17 @@ const updatedAgo = computed(() => {
             <span class="lqr-name">{{ q.name }}</span>
             <span v-if="q.aliases > 1" class="lqr-muted">×{{ q.aliases }}</span>
             <span v-if="!q.is_self" class="lqr-muted">({{ ownerLabel(q) }})</span>
+            <!-- 余额型 (DeepSeek): 金额 + 可用性, 无周期判定 -->
             <span
-              v-if="q.supported && q.error === null"
+              v-if="isBalanceLane(q) && q.error === null"
+              class="lqr-verdict"
+              :style="{ color: q.balance_available ? 'var(--color-success)' : 'var(--color-danger)' }"
+            >
+              {{ q.balance_currency === 'CNY' ? '¥' : q.balance_currency + ' ' }}{{ q.balance_amount }}
+              {{ q.balance_available ? t('llmQuota.balanceAvailable') : t('llmQuota.balanceInsufficient') }}
+            </span>
+            <span
+              v-else-if="q.supported && q.error === null"
               class="lqr-verdict"
               :style="{ color: isVetoed(q) ? 'var(--color-danger)' : VERDICT_COLOR[verdictOf(q.used_pct ?? 0, timePct(q)) ?? ''] || '' }"
             >
@@ -445,8 +468,12 @@ const updatedAgo = computed(() => {
             {{ t('llmQuota.unsupDetail') }}
           </div>
           <div v-if="detailOpen === `${q.id}:err`" class="lqr-detail">{{ q.error }}</div>
-          <!-- 周 = 大指标: 单条 (用量填充 + 时间竖刻度线) / 单环 (用量弧 + 径向刻度杠) -->
-          <template v-if="q.supported && q.error === null">
+          <!-- 余额型: 无周期窗口, 只出一行说明 -->
+          <div v-if="isBalanceLane(q) && q.error === null" class="lqr-sub">
+            {{ t('llmQuota.balanceNote') }}
+          </div>
+          <!-- 周 = 大指标: 单条 (用量填充 + 时间竖刻度线) / 单环 (用量弧 + 径向刻度杠); 余额型无周期不渲染 -->
+          <template v-if="q.supported && q.error === null && !isBalanceLane(q)">
             <template v-if="shape === 'bar'">
               <div class="lqr-meter" :title="weekTitle(q)">
                 <span class="lqr-mlabel">{{ t('llmQuota.weekLabel') }}</span>

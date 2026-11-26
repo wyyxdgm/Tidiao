@@ -14,6 +14,7 @@ import {
   detectProvider,
   parseGlmResponse,
   parseMinimaxResponse,
+  parseDeepseekResponse,
   timeProgressPct,
   quotaVerdict,
   collectQuotaTargets,
@@ -34,6 +35,10 @@ describe("detectProvider", () => {
   it("识别 MiniMax cn 与全球区域名", () => {
     expect(detectProvider("https://api.minimaxi.com/v1")).toBe("minimax");
     expect(detectProvider("https://api.minimax.io/v1")).toBe("minimax");
+  });
+  it("识别 DeepSeek 域名 (含 anthropic 兼容端点路径)", () => {
+    expect(detectProvider("https://api.deepseek.com/anthropic")).toBe("deepseek");
+    expect(detectProvider("https://api.deepseek.com")).toBe("deepseek");
   });
   it("未知供应商 / 无 base_url / 非法 URL 返回 null", () => {
     expect(detectProvider("https://api.anthropic.com")).toBeNull();
@@ -174,6 +179,38 @@ describe("parseMinimaxResponse", () => {
   });
   it("缺 model_remains 抛错", () => {
     expect(() => parseMinimaxResponse({ base_resp: { status_code: 0 } })).toThrow(/current_weekly_remaining_percent/);
+  });
+});
+
+// ---- 纯函数: DeepSeek 余额解析 ----
+
+describe("parseDeepseekResponse", () => {
+  it("取 balance_infos[0], 金额字符串原样 (保留 -0.00), is_available 直读", () => {
+    const s = parseDeepseekResponse({
+      is_available: false,
+      balance_infos: [{ currency: "CNY", total_balance: "-0.00", granted_balance: "0.00", topped_up_balance: "-0.00" }],
+    });
+    expect(s.amount).toBe("-0.00");
+    expect(s.currency).toBe("CNY");
+    expect(s.available).toBe(false);
+  });
+  it("可用账户: 正余额 + available=true", () => {
+    const s = parseDeepseekResponse({
+      is_available: true,
+      balance_infos: [{ currency: "CNY", total_balance: "110.00" }],
+    });
+    expect(s.amount).toBe("110.00");
+    expect(s.available).toBe(true);
+  });
+  it("缺 is_available 抛错", () => {
+    expect(() => parseDeepseekResponse({ balance_infos: [{ total_balance: "1.00" }] })).toThrow(/is_available/);
+  });
+  it("balance_infos 空抛错", () => {
+    expect(() => parseDeepseekResponse({ is_available: true })).toThrow(/total_balance/);
+  });
+  it("currency 缺失回退 CNY", () => {
+    const s = parseDeepseekResponse({ is_available: true, balance_infos: [{ total_balance: "5.00" }] });
+    expect(s.currency).toBe("CNY");
   });
 });
 

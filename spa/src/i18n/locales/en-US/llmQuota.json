@@ -32,7 +32,7 @@
     "unsupTip": "Click for reason",
     "errBtn": "⚠ Query failed",
     "errTip": "Click for details",
-    "unsupDetail": "This provider does not support quota queries yet. Supported: GLM / MiniMax",
+    "unsupDetail": "This provider does not support quota queries yet. Supported: GLM / MiniMax (subscription plans) + DeepSeek (balance)",
     "no5hBtn": "❗ No 5h data",
     "no5hDetail": "This provider does not expose a 5-hour window, so usage-vs-time comparison is unavailable (weekly window still shown)",
     "no5hTitle": "Provider does not expose a 5-hour window",
@@ -44,6 +44,9 @@
     "refresh": "Refresh",
     "refreshing": "Refreshing…",
     "updatedAt": "Updated {ago} · auto every 10 min",
+    "balanceAvailable": "✅Available",
+    "balanceInsufficient": "⛔Insufficient balance",
+    "balanceNote": "Pay-as-you-go with no billing window, so the usage-vs-time verdict does not apply; top up to restore availability",
     "ownerPlatform": "Platform"
   }
 }

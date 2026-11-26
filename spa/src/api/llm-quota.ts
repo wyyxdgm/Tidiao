@@ -30,6 +30,11 @@ export interface LlmQuotaEntry {
   window_5h_start_ms: number | null;
   window_5h_end_ms: number | null;
   verdict_5h: 'fast' | 'slow' | 'sync' | null;
+  /** 余额型供应商 (DeepSeek): 账户总额字符串原样 (可 "-0.00") + 币种 + 可用性.
+   *  null = 非余额型. 余额型无周期窗口, used_pct/verdict 全 null. */
+  balance_amount: string | null;
+  balance_currency: string | null;
+  balance_available: boolean | null;
   error: string | null;
 }
 

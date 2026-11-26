@@ -14,9 +14,16 @@
 //           total/usage_count 恒 0 不可用 → 用量% = 100 − current_weekly_remaining_percent;
 //           周起点/终点官方直接给; 5h 窗口 = start_time/end_time (实测差恰 18000000ms)
 //           + current_interval_remaining_percent.
+//   DeepSeek: GET https://api.deepseek.com/user/balance (Bearer; 官方文档 + npm 生态
+//           pi-deepseek-balance 等佐证; 平台 key 实调 HTTP 200, 2026-11-20)
+//           → { is_available, balance_infos: [{currency, total_balance, granted_balance,
+//           topped_up_balance}] }. 余额型 = 预付费递减, 无周期窗口 → 快慢判定不适用,
+//           圈只出 金额 + 可用性 (is_available=false = 余额不足, 红).
 //
 // 双指标口径 (damo 2026-11-15 拍板): 周 = 大指标, 5 小时 = 小指标, 各自和时间比快慢 —
 //   可能一周是慢的但 5h 快甚至用完; 5h 余量接近 0 → 该凭证一票否决 (VETO_5H_REMAINING_PCT).
+// DeepSeek 口径 (damo 2026-11-20 问「其他模型能不能从 npm 挖到」): 余额型不进聚合圈
+//   (无周%可加权), popover 独立行显示 金额+可用性.
 // 关注点:
 //   - api_key 解密仅在内存中进行, 任何出口 (API 响应/日志/fingerprint) 都不得带 key 明文;
 //     fingerprint = sha256(key|host) 前 12 位, 仅用于前端把同一条目稳定排序/悬停.
@@ -31,7 +38,7 @@ import { getUserById } from "./db/users";
 import { getProjectById } from "./db/projects";
 import { isUserGrantedAdminLlm, type LlmConfig } from "./db/llm-configs";
 
-export type QuotaProvider = "glm" | "minimax";
+export type QuotaProvider = "glm" | "minimax" | "deepseek";
 export type QuotaVerdict = "fast" | "slow" | "sync";
 
 /** 供应商请求超时 (ms). SwiftBar 插件用 15s, 平台顶栏场景收窄到 10s. */
@@ -60,6 +67,7 @@ export function detectProvider(baseUrl: string | null | undefined): QuotaProvide
     const host = new URL(baseUrl).hostname.toLowerCase();
     if (host === "bigmodel.cn" || host.endsWith(".bigmodel.cn")) return "glm";
     if (host.endsWith("minimaxi.com") || host.endsWith("minimax.io")) return "minimax";
+    if (host === "deepseek.com" || host.endsWith(".deepseek.com")) return "deepseek";
     return null;
   } catch {
     return null;
@@ -250,7 +258,62 @@ export async function queryMinimaxQuota(apiKey: string, baseUrl: string, nowMs: 
   return parseMinimaxResponse(await res.json());
 }
 
-/** 功能: 统一入口 — 按 provider 分发查询. provider 未知时调用方不该走到这. */
+// ---- DeepSeek (预付费余额, 无周期窗口) ----
+
+interface DeepseekBalanceBody {
+  is_available?: boolean;
+  balance_infos?: Array<{
+    currency?: string;
+    total_balance?: string;
+    granted_balance?: string;
+    topped_up_balance?: string;
+  }>;
+}
+
+/** DeepSeek 余额型查询结果 (与周期型 QuotaSample 不同维度). */
+export interface BalanceSample {
+  /** 账户总额 (字符串原样, 如 "-0.00" / "110.00"; 官方允许负值 = 欠费). */
+  amount: string;
+  currency: string;
+  /** 官方 is_available: false = 余额不足/停服, true = 可用. */
+  available: boolean;
+}
+
+/**
+ * 功能: 解析 DeepSeek /user/balance 响应 — 取 balance_infos 首条 (个人账户单币种).
+ * 关注点: total_balance 是字符串且可为 "-0.00" (欠费清零展示), 原样透传不转数字,
+ *   转数字会把 -0.00 抹平丢掉「刚好用完」信号; balance_infos 空/缺 is_available 抛错.
+ */
+export function parseDeepseekResponse(body: unknown): BalanceSample {
+  const d = body as DeepseekBalanceBody;
+  if (!d || typeof d.is_available !== "boolean") {
+    throw new Error("DeepSeek 响应缺 is_available");
+  }
+  const info = (d.balance_infos ?? [])[0];
+  if (!info || typeof info.total_balance !== "string") {
+    throw new Error("DeepSeek 响应缺 balance_infos[0].total_balance");
+  }
+  return {
+    amount: info.total_balance,
+    currency: typeof info.currency === "string" ? info.currency : "CNY",
+    available: d.is_available,
+  };
+}
+
+export async function queryDeepseekQuota(apiKey: string): Promise<BalanceSample> {
+  const res = await fetch("https://api.deepseek.com/user/balance", {
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(QUOTA_FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`DeepSeek HTTP ${res.status}`);
+  return parseDeepseekResponse(await res.json());
+}
+
+/**
+ * 功能: 统一入口 — 按 provider 分发「周期型」查询 (glm/minimax).
+ * 关注点: deepseek 是余额型不走这里 (fetchQuotaEntry 有独立分支), 误传进来直接 throw
+ *   — 余额型没有 used_pct, 假装成周期型会把聚合圈算错.
+ */
 export async function queryQuotaFor(
   provider: QuotaProvider,
   apiKey: string,
@@ -258,6 +321,9 @@ export async function queryQuotaFor(
   nowMs: number
 ): Promise<QuotaSample> {
   if (provider === "glm") return queryGlmQuota(apiKey, nowMs);
+  if (provider === "deepseek") {
+    throw new Error("deepseek 是余额型, 请走 queryDeepseekQuota (无周期窗口)");
+  }
   return queryMinimaxQuota(apiKey, baseUrl, nowMs);
 }
 
@@ -384,6 +450,11 @@ export interface PublicQuotaEntry {
   window_5h_start_ms: number | null;
   window_5h_end_ms: number | null;
   verdict_5h: QuotaVerdict | null;
+  /** 余额型供应商 (DeepSeek): 账户总额字符串原样 (可 "-0.00") + 币种 + 可用性.
+   *  null = 非余额型 (周期型供应商). 余额型 used_pct/窗口/verdict 全 null. */
+  balance_amount: string | null;
+  balance_currency: string | null;
+  balance_available: boolean | null;
   error: string | null;
 }
 
@@ -410,9 +481,26 @@ export async function fetchQuotaEntry(target: QuotaTarget, nowMs: number): Promi
     window_5h_start_ms: null,
     window_5h_end_ms: null,
     verdict_5h: null,
+    balance_amount: null,
+    balance_currency: null,
+    balance_available: null,
     error: null,
   };
   if (!target.provider) return base;
+  // 余额型 (DeepSeek): 独立分支 — 不走周期判定, 填余额三字段; 失败落 error 不 fallback
+  if (target.provider === "deepseek") {
+    try {
+      const b = await queryDeepseekQuota(target._api_key);
+      return {
+        ...base,
+        balance_amount: b.amount,
+        balance_currency: b.currency,
+        balance_available: b.available,
+      };
+    } catch (err) {
+      return { ...base, error: (err as Error).message.slice(0, 120) };
+    }
+  }
   try {
     const sample = await queryQuotaFor(target.provider, target._api_key, target._base_url, nowMs);
     const timePct = timeProgressPct(sample.window_start_ms, sample.window_end_ms, nowMs);

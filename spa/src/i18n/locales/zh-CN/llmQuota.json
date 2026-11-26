@@ -32,7 +32,7 @@
     "unsupTip": "点击看原因",
     "errBtn": "⚠ 查询失败",
     "errTip": "点击看详情",
-    "unsupDetail": "该供应商暂不支持余量查询，现支持 GLM / MiniMax",
+    "unsupDetail": "该供应商暂不支持余量查询，现支持 GLM / MiniMax（周期套餐）+ DeepSeek（余额）",
     "no5hBtn": "❗ 5h 无数据",
     "no5hDetail": "该供应商未提供 5 小时窗口数据，无法做「用量 vs 时间」比对（周窗口正常显示）",
     "no5hTitle": "供应商未提供 5 小时窗口",
@@ -44,6 +44,9 @@
     "refresh": "刷新",
     "refreshing": "刷新中…",
     "updatedAt": "更新于 {ago} · 每 10 分钟自动",
+    "balanceAvailable": "✅可用",
+    "balanceInsufficient": "⛔余额不足",
+    "balanceNote": "按量计费无周期窗口, 快慢判定不适用; 充值后恢复可用",
     "ownerPlatform": "平台"
   }
 }
