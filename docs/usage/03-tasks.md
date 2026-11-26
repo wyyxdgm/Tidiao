@@ -678,3 +678,14 @@ reviewing 时自动改标题（auto-rename 三档策略：checkpoint 短路 → 
 - **测试**：`src/lib/llm-quota.test.ts` 32 条（provider 识别 / 三家响应解析含 5h 字段与缺失分支 / 时间进度钳位 / 判定 ±10 边界 / 权限收集·去重·排序·坏 key 跳过 / public 出口无密钥泄露 + 否决线导出）；另用平台库真实 key 端到端实测（2026-11-15）：GLM 周 41% sync + 5h 3% sync ✓、MiniMax 周 65% slow + 5h 4% sync ✓、DeepSeek 余额行 `-0.00/CNY/不可用` ✓（2026-11-20 复测：DeepSeek `-0.00/CNY/不可用` ⛔、GLM 周 34%/5h 4% ✓、MiniMax 周 56%/5h 0% 一票否决 ✓）。
 
 
+
+### 功能点：移动端导航条——刷新/后退/前进（2026-11-17）
+
+- **是什么**：标签栏右侧新增一组导航按钮（**⟲ 刷新 / ← 后退 / → 前进**），解决手机上没有刷新入口的问题（iOS Safari 无常驻刷新键、webview 全屏无浏览器工具栏）。**仅 ≤1023px 显示**（与顶栏汉堡按钮同断点），桌面浏览器自带这些能力，隐藏零干扰。
+- **行为**：
+  - **刷新** = 整页 reload，hash 不变（停留当前页）；tab 列表是否保留由标签栏的 ● 持久化开关决定（ON 保留 / OFF 丢，语义不变）。
+  - **后退 / 前进** = 浏览器原生 history 栈操作，与手机系统返回手势、浏览器后退键完全同一栈，行为一致不错乱。栈底自动置灰后退、栈顶自动置灰前进（可用性从 vue-router 写入 `history.state` 的 `back`/`forward` 字段读取，push 与 popstate 两类导航都实时同步）。
+  - 后退/前进落页后 keep-alive 缓存正常恢复，与点 tab 等效。
+- **打架排查**（已逐项核过）：⋯ overflow 菜单（点导航按钮会正常关闭已开菜单，行为与点空白区一致）；持久化开关 ●（不受影响）；keep-alive tab（缓存恢复正常）；Root.vue 重定向用 replace 不产生多余栈条目（不会后退卡在空根页）；登录/注册页不经 MainLayout 按钮天然不出现；Ctrl+W 关 tab 是键盘事件不冲突。
+- **实现**：`spa/src/composables/useHistoryNav.ts`（状态 + 动作，`deriveNavState` 纯函数）+ `spa/src/components/HistoryNav.vue`（三按钮，inline SVG）+ 挂载 `TagsView.vue`（tags-scroll 与 ⋯ 按钮之间）。
+- **测试**：`spa/src/composables/useHistoryNav.test.ts` 5 条（null state / 栈底 / 栈中间 / 栈顶 / 字段缺失）；按钮文案 zh/en 双语（`spa/src/i18n/locales/<lang>/historyNav.json`）。

@@ -6,6 +6,7 @@ import { useTagsStore } from '@/stores/tags';
 import { displayProjectName } from '@/lib/project-display';
 import Modal from '@/components/Modal.vue';
 import Button from '@/components/Button.vue';
+import HistoryNav from '@/components/HistoryNav.vue';
 
 const tags = useTagsStore();
 const route = useRoute();
@@ -318,6 +319,10 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="!items.length" class="empty-tag">{{ t('components.tags.empty') }}</div>
     </div>
+
+    <!-- 移动端导航条 (刷新/后退/前进, ≤1023px 显示): 手机浏览器无常驻刷新键,
+         补应用内入口. 桌面隐藏. 打架排查详见 HistoryNav.vue 头注释. -->
+    <HistoryNav />
 
     <!-- ⋯ 菜单按钮 (移动端/H5 入口, 桌面右键仍可用). 放在 tags-scroll
          右侧, 不跟着 tab 列表滚动. 复用 menuCtx/handlers (桌面右键共用
