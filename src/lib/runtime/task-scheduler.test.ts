@@ -14,6 +14,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 }));
 
 import { TaskScheduler, type RunMode } from "./task-scheduler";
+import type { MemCheckResult } from "./mem-guard";
 import type { Task, TaskStatus } from "./types";
 import { AgentRuntime } from "./agent-runtime";
 import { getDb, closeDb } from "../db";
@@ -907,6 +908,123 @@ describe("TaskScheduler queued_reason (v531)", () => {
       expect(getTaskById(t1.id)?.queued_reason).toContain("可用内存");
     } finally {
       delete process.env.AO_MEM_GUARD_MB;
+    }
+  });
+});
+
+// 心跳 + mem-guard 恢复沿 (2026-11-08 生产实证 bug): 派发是纯事件驱动, 0 running
+// + 队列全被 mem-guard 挡住时, 内存恢复后没有任何事件源触发 schedule() → 队列
+// 卡死 (实测 7 个 queued 卡 2h+, 靠 pause→enqueue 人工解放). 修复 = 低频心跳
+// (AO_SCHED_TICK_MS, 默认 60s, unref) 兜底调幂等的 schedule() + 恢复沿清掉
+// 残留的旧「内存不足」queued_reason.
+describe("TaskScheduler mem-guard heartbeat + recovery edge", () => {
+  // 用可控 stub 替换 scheduler 的私有 memGate, 精确控制 check() 返回值
+  // (真 MemGate 读 /proc/meminfo, 测试里没法模拟「低→恢复」翻转沿).
+  function stubGate(scheduler: TaskScheduler, getResult: () => MemCheckResult): void {
+    (scheduler as unknown as { memGate: { check: () => MemCheckResult } }).memGate = {
+      check: getResult,
+    };
+  }
+
+  const blocked: MemCheckResult = {
+    ok: false,
+    memMb: 100,
+    thresholdMb: 2048,
+    alertJustTriggered: false,
+    recovered: false,
+  };
+  const recovered: MemCheckResult = {
+    ok: true,
+    memMb: 8300,
+    thresholdMb: 2048,
+    alertJustTriggered: false,
+    recovered: true,
+  };
+
+  it("gate 挡住任务留 queued; 内存恢复后手动调 schedule() 即出队且清旧原因", async () => {
+    const t1 = createTask({ title: "t1", prompt: "p", project_id: projectId });
+    const scheduler = new TaskScheduler(2);
+    scheduler.setStatusChangeHandler(() => {});
+    scheduler.setRunner(() => new Promise<void>(() => {})); // hang
+    let mem = blocked;
+    stubGate(scheduler, () => mem);
+
+    scheduler.enqueue(t1.id, "start");
+    expect(getTaskById(t1.id)?.status).toBe("queued");
+    expect(getTaskById(t1.id)?.queued_reason).toContain("可用内存");
+
+    // 内存恢复 (recovered=true 模拟翻转沿), 手动触发一次 schedule() ——
+    // 修复前没有任何事件源会到这里; 修复后心跳也会走到同一路径.
+    mem = recovered;
+    await (scheduler as unknown as { schedule: () => Promise<void> }).schedule();
+
+    expect(getTaskById(t1.id)?.status).toBe("running");
+    expect(getTaskById(t1.id)?.queued_reason ?? null).toBeNull();
+  });
+
+  it("恢复沿清掉仍被 cwd 互斥挡住任务的旧内存原因 (不再挂过期文案)", () => {
+    const sharedCwd = path.join(tmpDir, "repo-mem-rec");
+    const t1 = createTask({ title: "t1", prompt: "p", project_id: projectId, cwd: sharedCwd });
+    const t2 = createTask({ title: "t2", prompt: "p", project_id: projectId, cwd: sharedCwd });
+
+    const scheduler = new TaskScheduler(2);
+    scheduler.setStatusChangeHandler(() => {});
+    const resolvers = new Map<string, () => void>();
+    scheduler.setRunner(
+      (task: Task) =>
+        new Promise<void>((resolve) => {
+          resolvers.set(task.id, resolve);
+        }),
+    );
+    let mem = blocked;
+    stubGate(scheduler, () => mem);
+
+    scheduler.enqueue(t1.id, "start");
+    scheduler.enqueue(t2.id, "start");
+    // 闸门挡着: 两个都 queued + 内存原因.
+    expect(getTaskById(t1.id)?.status).toBe("queued");
+    expect(getTaskById(t2.id)?.queued_reason).toContain("可用内存");
+
+    // 恢复后 t1 出队占住 cwd, t2 仍被互斥挡 —— 它的原因必须换成 cwd 文案,
+    // 不能停留在旧内存文案 (生产实证的误导点).
+    mem = recovered;
+    void (scheduler as unknown as { schedule: () => Promise<void> }).schedule();
+    expect(getTaskById(t1.id)?.status).toBe("running");
+    expect(getTaskById(t2.id)?.status).toBe("queued");
+    expect(getTaskById(t2.id)?.queued_reason ?? "").not.toContain("可用内存");
+    expect(getTaskById(t2.id)?.queued_reason).toContain("同项目任务");
+
+    resolvers.get(t1.id)!();
+  });
+
+  it("constructor 挂了心跳 interval 且默认开启 (unref)", () => {
+    delete process.env.AO_SCHED_TICK_MS;
+    const scheduler = new TaskScheduler(2);
+    const hb = (scheduler as unknown as { heartbeat?: NodeJS.Timeout }).heartbeat;
+    expect(hb).toBeDefined();
+  });
+
+  it("AO_SCHED_TICK_MS 心跳在内存恢复后自动出队 (无需任何事件源)", async () => {
+    process.env.AO_SCHED_TICK_MS = "10";
+    try {
+      const t1 = createTask({ title: "t1", prompt: "p", project_id: projectId });
+      const scheduler = new TaskScheduler(2);
+      scheduler.setStatusChangeHandler(() => {});
+      scheduler.setRunner(() => new Promise<void>(() => {})); // hang
+      let mem = blocked;
+      stubGate(scheduler, () => mem);
+
+      scheduler.enqueue(t1.id, "start");
+      expect(getTaskById(t1.id)?.status).toBe("queued");
+
+      // 只翻内存, 不 enqueue / 不 onTaskDone / 不手动 schedule —— 修复前
+      // 这里永远卡死; 修复后心跳 (10ms) 应在亚秒级把任务放出队.
+      mem = recovered;
+      await new Promise((r) => setTimeout(r, 200));
+      expect(getTaskById(t1.id)?.status).toBe("running");
+      expect(getTaskById(t1.id)?.queued_reason ?? null).toBeNull();
+    } finally {
+      delete process.env.AO_SCHED_TICK_MS;
     }
   });
 });

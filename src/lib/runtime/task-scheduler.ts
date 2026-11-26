@@ -59,6 +59,16 @@ interface QueueEntry {
   mode: RunMode;
 }
 
+// 功能: 解析心跳间隔 env AO_SCHED_TICK_MS (ms). 非数字/非正数回退默认 60000.
+function getSchedulerTickMs(): number {
+  const raw = process.env.AO_SCHED_TICK_MS;
+  if (raw) {
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 60_000;
+}
+
 export class TaskScheduler {
   private queue: QueueEntry[] = []; // entries in priority order
   private running: Map<string, boolean> = new Map(); // taskId → true
@@ -101,9 +111,20 @@ export class TaskScheduler {
   //   恢复自动继续. 预警/恢复通知去重靠 MemGate 的翻转沿. 阈值 env
   //   AO_MEM_GUARD_MB, 默认 2048MB. 机制 → ./mem-guard.ts 头注释.
   private memGate = new MemGate();
+  // 低频心跳 (2026-11-08 生产实证): 派发是纯事件驱动 (enqueue/onTaskDone 时才
+  //   调 schedule()), 0 running + 队列全被 mem-guard 挡住时, 主机内存恢复后
+  //   没有任何事件源再触发 schedule() → 队列卡死 (实测 WSL 可用内存 1.3G→8.3G
+  //   恢复后 7 个 queued 卡 2h+, 靠 pause→enqueue 人工解放). 心跳兜底: 每 tick
+  //   调一次幂等的 schedule(), 空队列时 O(1). 间隔 env AO_SCHED_TICK_MS,
+  //   默认 60000, unref 不挡进程退出.
+  private heartbeat: NodeJS.Timeout;
 
   constructor(maxConcurrency: number = 2) {
     this.maxConcurrency = maxConcurrency;
+    this.heartbeat = setInterval(() => {
+      void this.schedule().catch(() => {});
+    }, getSchedulerTickMs());
+    this.heartbeat.unref();
   }
 
   setRunner(runner: TaskRunner): void {
@@ -438,7 +459,18 @@ export class TaskScheduler {
           for (const e of this.queue) this.markQueuedReason(e.taskId, memDetail);
           break;
         }
-        if (mem.recovered) this.notifyMemPressure(mem, true);
+        if (mem.recovered) {
+          this.notifyMemPressure(mem, true);
+          // 恢复沿: 清掉队列里残留的「内存不足」旧原因 —— 否则恢复后仍被
+          //   别的原因 (cwd 忙 / 并发满) 挡住的任务会一直挂着过期文案, 误导
+          //   排查 (2026-11-08 生产实证: queued_reason 停留在旧内存文案).
+          //   其他原因由本循环后续迭代按需重标, 不怕清多.
+          for (const e of this.queue) {
+            const t = getTaskById(e.taskId);
+            if (t?.status === "queued" && t.queued_reason?.includes("可用内存"))
+              setQueuedReason(t.id, null);
+          }
+        }
 
         // Find the first queued task whose cwd isn't held by a running task.
         // Same-cwd tasks must serialize (mutual exclusion); a task whose cwd is
