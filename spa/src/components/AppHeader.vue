@@ -13,6 +13,7 @@ import { useSidebarDrawer } from '@/composables/useSidebarDrawer';
 import AccountSwitcher from '@/components/AccountSwitcher.vue';
 import BackendBreathDot from '@/components/BackendBreathDot.vue';
 import HostGaugeRing from '@/components/HostGaugeRing.vue';
+import LlmQuotaRings from '@/components/LlmQuotaRings.vue';
 import TaskSearchBox from '@/components/TaskSearchBox.vue';
 import ThemeToggle from '@/components/ThemeToggle.vue';
 import LangToggle from '@/components/LangToggle.vue';
@@ -74,6 +75,9 @@ onBeforeUnmount(() => releaseTaskResourcesPolling());
       v-if="hostResourceSummary"
       :host="hostResourceSummary"
     />
+    <!-- R260: LLM 套餐余量圈 — 单聚合圈 (可用凭证周已用% 加权), popover 看各家明细.
+         普通用户只看自己配的 (+admin 授权), 管理员额外看平台用户的; 无可见凭证不渲染. -->
+    <LlmQuotaRings v-if="auth.user" />
     <!-- 飞书 R180: 顶栏全局任务搜索 — 用户区 (邮箱/头像) 左侧. -->
     <TaskSearchBox v-if="auth.user" />
     <!-- R206: 主题切换 (浅色/深色/随系统) — 用户区左侧, 未登录也显示. -->

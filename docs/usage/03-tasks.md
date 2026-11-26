@@ -664,3 +664,16 @@ reviewing 时自动改标题（auto-rename 三档策略：checkpoint 短路 → 
 - **顺带修复**：版本页（BoardPage）此前把组内 chip 全点掉时，空串被当缺省回落全集 → 「点掉最后一个 chip 取消勾选失效」的隐藏 bug（GlobalBoard R236 早已支持真空态，两看板口径现已对齐）。
 - **实现**：`BoardPage.vue` / `GlobalBoard.vue` 的 `setStatusGroup('all')` 加 `wasAllOn` 判定（全选态 → 写 `statuses: ''`）；BoardPage `selectedStatuses` 对 `raw === ''` 返回空 Set（对齐 GlobalBoard）+ `loadPage`/`checkIfChanged` 空集早退（省请求 + 防 total 残留全集数字出现「共 N 条 + 空列表」矛盾显示）。
 
+
+### 功能点：顶栏 LLM 套餐余量圈（R260，2026-11-14；2026-11-15 迭代为单聚合圈 + 双指标；2026-11-16 popover 进度可视化 条/圈双形态；2026-11-21 条/圈改单轨 + 时间刻度）
+
+- **是什么**：顶栏主机状态圈左侧**一个聚合进度环**——环弧 = 所有「可用」凭证的周已用 % **等权加权平均**（各家只有 % 可比，GLM 积分绝对值与 MiniMax 不通约 → 一凭证一票），环色 = 加权周用量 % 对加权时间 % 的快慢判定（和时钟比：≥ +10 红 🔥 烧超速 / ≤ −10 蓝 🐢 富余 / 中间绿 ✅ 同步），圈心数字 = 可用凭证数（仅 1 条时显示供应商字母 G/M）。**双指标**：周 = 大指标，5 小时 = 小指标，各自和时间比快慢——可能一周是慢的但 5h 快甚至用完。**一票否决**：某凭证 5h 余量 ≤ 5% → 本轮不可用，从聚合圈剔除、排序压到所有有余量凭证之后（damo 11-15：「5小时余量接近0就一票否决，往下排排到所有有余量的后面」）。点击弹 popover 看明细：聚合头（总周余量剩 % · 可用 n/m 道 · 判定）+ 每凭证行（名称、所属、周用 % · 剩余积分 · 距重置倒计时、5h 用 % · 剩余倒计时 · 快慢），底部手动刷新（自动 10 分钟一轮，对齐 damo Mac SwiftBar ai-quota 插件节奏）。
+- **数据来源与判定口径**：与 damo Mac SwiftBar `ai-quota.10m.sh`（2026-10-19 三次拍板）同源同口径——GLM 用 `open.bigmodel.cn/api/monitor/usage/quota/limit`（unit=6 周积分行，窗口起点 = nextReset − 7d 反推；**unit=3 行 = 5 小时档**，number=小时数，窗口起点 = nextReset − number 小时）；MiniMax 用 `api.minimaxi.com/v1/token_plan/remains`（cn 区，全球区自动换 api.minimax.io；用量 = 100 − remaining_percent，窗口起止官方直给；**5h = start_time/end_time + current_interval_remaining_percent**，实测窗口差恰 18000000ms）。判定阈值 ±10 与 SwiftBar 一致。
+- **🆕 popover 进度可视化（2026-11-16，damo：「给进度吧。周进度、5h 进度……颜色区分……可以有两种形态条条、或者大小圈圈直观比对」）**：明细从纯文字升级为双形态进度图，标题行右侧 **条/圈** 切换（localStorage `lqr-shape` 记住，默认条）。**条形态**：填充 = 用量 %（判定色 🔥红/✅绿/🐢蓝），hover 出 title 全细节。**圈形态**：弧 = 用量 %。色盲可达性：状态色沿主题 tokens，红绿 deutan ΔE 5.0-7.4 < 8 → 必须带几何（刻度线）+ emoji 文案第二编码。
+- **🆕 v3 对拼条 + 双环（2026-11-17，damo：「百分比只有一个数不知道是用量还是时间……左边用量右边时间……圈要两个环形能对比……旁边写两个比例……展示不出来的加感叹号点击弹相关信息」）**：~~对拼条/双环~~ → 已被 v4 取代（见下），❗ 缺数据可点击细节保留。
+- **🆕 v4 单轨 + 时间刻度（2026-11-21，damo：「绿的和灰的两条合并到绿的那一条，灰的不要，直接加一个竖直线表示时间到这里，直观看出差距」「圈圈只画一个绿的，加一条垂直于圈的小杠」，数字两个都保留）**：①**条形态** = 单轨——灰底轨道上一段**判定色填充 = 用量 %**，条上**竖刻度线（颜色 = 主题正文色，上下各外扩 3px）= 时间已过 %**，填充端到刻度线的距离就是快慢差距（填充越过刻度 = 烧超速、没追上 = 富余），聚合头/周/5h 三条同构；②**圈形态** = 单环——**判定色弧 = 用量 %**，环上**径向小杠 = 时间已过角度**（顶部起顺时针转 time%×360°，跨过环描边内外），弧端与小杠的间隔 = 快慢差距，聚合头行首环同步；③**数字不变**：用 x% / 时 y% 两个都写。时间窗口缺失（null）不画刻度。排序/否决/轮询/判定逻辑零改动。
+- **权限口径**（damo 2026-11-14 拍板）：普通用户 = 自己名下配置 + admin 授权给他的平台配置（他在用这个 key，余量与他相关）；管理员 = 额外看到平台全部用户/项目的配置，排序上自己配的永远在前。同凭证多份配置合并为一条（popover 标 ×N）。
+- **实现**：`src/lib/llm-quota.ts`（provider 域名识别 + 两家余量 API 适配周/5h 双指标 + 凭证去重 + 快慢判定 + `VETO_5H_REMAINING_PCT=5`；key 解密只在内存，响应体 `PublicQuotaEntry` 无凭证字段）+ `GET /api/user/llm-quota`（60s 内存缓存挡多 tab 重打供应商接口）+ `spa/src/api/llm-quota.ts` + `spa/src/composables/useLlmQuota.ts`（refCount 单例轮询，仿 useTaskResources）+ `spa/src/components/LlmQuotaRings.vue`（单聚合圈 + Teleport popover；时间 % / 判定 / 聚合每 60s 本地实时重算，不重拉数据也能看到「时间在走」；popover 排序 = 可用(周余量降序) → 5h 用完 → 不支持/失败垫底）+ 挂载 `AppHeader.vue`。UI 文案 zh/en 双语（`spa/src/i18n/locales/<lang>/llmQuota.json`，Tidiao 移植新增）。无可见凭证 / 未登录不渲染。
+- **测试**：`src/lib/llm-quota.test.ts` 26 条（provider 识别 / 两家响应解析含 5h 字段与缺失分支 / 时间进度钳位 / 判定 ±10 边界 / 权限收集·去重·排序·坏 key 跳过 / public 出口无密钥泄露 + 否决线导出）；另用平台库真实 key 端到端实测（2026-11-15）：GLM 周 41% sync + 5h 3% sync ✓、MiniMax 周 65% slow + 5h 4% sync ✓。
+
+
