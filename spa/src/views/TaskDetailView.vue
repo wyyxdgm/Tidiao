@@ -26,7 +26,7 @@ import Loading from '@/components/Loading.vue';
 import TaskHeader from '@/components/TaskHeader.vue';
 import TaskMetaRow from '@/components/TaskMetaRow.vue';
 import LifecycleActions from '@/components/LifecycleActions.vue';
-import { listPinLists, addPinListItem } from '@/api/pin-lists';
+import { listPinLists, addPinListItem, createPinList } from '@/api/pin-lists';
 import ResumeModal from '@/components/ResumeModal.vue';
 import TaskPendingApprovals from '@/components/TaskPendingApprovals.vue';
 import TaskPendingDialogs from '@/components/TaskPendingDialogs.vue';
@@ -1099,6 +1099,34 @@ async function putIntoList(list: { id: string; title: string }) {
     toast.error(err?.body?.code === 'ALREADY_IN_LIST' ? t('tasks.detail.alreadyInList') : (err?.message ?? t('tasks.detail.putFailed')));
   }
 }
+// 功能: 分类下拉底部「＋ 新建分类」— 原地输入 → 创建列表 + 立即把当前任务放进去 (damo 2026-11-08).
+//   关注点: 创建走与全局看板同一个 createPinList API, 管理面 (改名/删除/排序) 仍只在全局看板
+//   「分类」视图 — 详情页只做「快速建+放」, 不是第二套管理 UI; Esc 取消回到「＋」行.
+const creatingList = ref(false);
+const newListTitle = ref('');
+const newListInput = ref<HTMLInputElement | null>(null);
+function startCreateList() {
+  creatingList.value = true;
+  nextTick(() => newListInput.value?.focus());
+}
+function cancelCreateList() {
+  creatingList.value = false;
+  newListTitle.value = '';
+}
+async function createAndPut() {
+  const title = newListTitle.value.trim();
+  if (!title) return;
+  try {
+    const list = await createPinList(title);
+    await addPinListItem(list.id, { ref_type: 'task', ref_id: task.value!.id, added_by: 'damo' });
+    pinLists.value = [...pinLists.value, list];
+    toast.success(t('tasks.detail.createdAndPut', { title }));
+    cancelCreateList();
+    showListMenu.value = false;
+  } catch (err: any) {
+    toast.error(err?.message ?? t('tasks.detail.createFailed'));
+  }
+}
 const restoring = ref<boolean>(false);
 
 async function onRestoreTask(): Promise<void> {
@@ -1322,6 +1350,17 @@ async function onRestoreTask(): Promise<void> {
               <div v-if="showListMenu" class="td-list-menu" :style="tdListMenuStyle">
                 <div v-for="l in pinLists" :key="l.id" class="td-list-opt" @click="putIntoList(l)">{{ l.title }}</div>
                 <div v-if="pinLists.length === 0" class="td-list-empty">{{ t('tasks.detail.noCategories') }}</div>
+                <div v-if="!creatingList" class="td-list-opt td-list-create" @click="startCreateList">{{ t('tasks.detail.createCategory') }}</div>
+                <div v-else class="td-list-new">
+                  <input
+                    ref="newListInput"
+                    v-model="newListTitle"
+                    class="td-list-new-input"
+                    :placeholder="t('tasks.detail.categoryPlaceholder')"
+                    @keydown.enter.prevent="createAndPut"
+                    @keydown.esc.prevent="cancelCreateList"
+                  />
+                </div>
               </div>
             </div>
           </template>
@@ -2123,4 +2162,11 @@ export const TaskTranscriptEmbed = defineComponent({
 .td-list-opt { padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; color: #e2e8f0; }
 .td-list-opt:hover { background: rgba(99, 102, 241, .2); }
 .td-list-empty { padding: 6px 10px; font-size: 12px; color: #64748b; }
+/* ＋ 新建分类: 压顶部分隔线弱化为次要动作; 输入框暗色贴合菜单 (inline 快速建+放, damo 2026-11-08). */
+.td-list-create { margin-top: 4px; border-top: 1px solid #334155; color: #94a3b8; }
+.td-list-create:hover { background: rgba(99, 102, 241, .2); color: #e2e8f0; }
+.td-list-new { padding: 4px 6px; }
+.td-list-new-input { width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 12px; color: #e2e8f0; outline: none; }
+.td-list-new-input:focus { border-color: #6366f1; }
+.td-list-new-input::placeholder { color: #64748b; }
 </style>
