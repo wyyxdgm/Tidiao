@@ -1,0 +1,9 @@
+{
+  "sidebarFilter": {
+    "placeholder": "Filter projects…",
+    "ariaLabel": "Filter projects",
+    "clear": "Clear filter",
+    "countTitle": "{matched} matched of {total} total",
+    "noMatch": "No matching projects"
+  }
+}

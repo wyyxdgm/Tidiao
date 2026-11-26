@@ -301,6 +301,23 @@
 - **API**：`GET /api/projects?archived=1` 返回归档列表；归档/恢复/收藏走 `PATCH /api/projects/[id]` `{ archived: 0|1 }` / `{ starred: 0|1 }`；重命名走 `{ name }`。
 - **测试**：`src/lib/db/projects-starred-archived.test.ts`（11 条：过滤/排序/规范化/URL 可访问/route 409/软删同名回收）。
 
+### 功能点：侧栏项目导航快速筛选（2026-11-19 — SPA）
+
+- **是什么**：「项目导航」标题下方一个筛选输入框，按项目名子串过滤侧栏树（大小写不敏感）。老项目多、列表长时快速定位。
+- **怎么用**：
+  - 输入即过滤，**纯前端不发请求**；命中项自动展开（版本数据挂载时已 `loadAllVersions` 全量拿过，展开零额外请求），直接看到版本名。
+  - 计数徽章变「筛出/总数」（如 `1/3`）；右侧 × 一键清除。
+  - 「🗂 已归档」分组同过滤词生效，且筛选时归档命中项**免点直接展开**（不让老项目藏在折叠里）；开始输入会顺手拉一次归档列表（有缓存，只发一次）。
+- **与归档的分工**：常年不用的项目右键「归档」收进折叠组（治列表长）；筛选框治「找得慢」。
+- **实现**：`spa/src/components/ProjectSidebar.vue`（`navFilter` + `visibleProjects`/`visibleArchived`）+ 纯函数 `spa/src/lib/project-filter.ts`；测试 `spa/src/lib/project-filter.test.ts`。
+
+### 功能点：侧栏版本数据即时同步（2026-11-19 — SPA）
+
+- **是什么**：修「从项目配置页（详情页）建/改版本后，侧栏版本数/版本名不更新」。根因：详情页 `loadVersions()` 只写页内局部 ref，侧栏读的是 Pinia store 的 `versionsByProject` 缓存 → 永远旧数据。
+- **修法**（不加定时请求，操作接口直接通知）：store 新增 `applyVersions(projectId, versions)` **纯写入**动作；详情页 `loadVersions()` 拉到数据后回写 store（1 次请求同时喂页面 + 侧栏）；`NewVersionForm` 建首版本 PATCH `current_version_id` 成功后同步 store 里该项目的值（侧栏 ⭐ 跟随）。
+- **边界**：版本拉取失败不回写（空数组会把侧栏版本数错误清零）；`loadVersions` 失败不清已有缓存。项目列表页路径（ProjectsView）原本就走 `loadAllVersions(true)` 全量刷，不受影响。
+- **实现**：`spa/src/stores/projects.ts` + `spa/src/views/ProjectDetailView.vue` + `spa/src/components/NewVersionForm.vue`；测试 `spa/src/stores/projects.test.ts`（4 条：纯写入不发包 / 只覆盖目标项目 / 缓存命中不重发 / 失败不清缓存）。
+
 ### 功能点：机械验收门（v72 — DAG P3，damo 2026-09-06 B5 拍板）
 
 - **是什么**：项目级 `verification_command`，agent 报完成 → 平台跑命令 → 成功翻 `completed` / 失败回退 `running` + 注入反馈（重试 N 次）。

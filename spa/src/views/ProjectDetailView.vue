@@ -9,8 +9,9 @@
      1) Next 是 redirect-only — 拿到 current_version_id 就跳走. R17 显式要求"显示
         项目元数据 + 版本列表", 拍在 R17 sheet 不再 redirect. 用户从项目列表点进来
         先看到项目卡片 + 版本列表, 再点具体版本才进看板.
-     2) 版本列表直接调 /api/versions?project=, 不复用 store 缓存 — R17 红线"只动
-        ProjectDetailView.vue", 暂不扩 store 接口.
+     2) 版本列表直接调 /api/versions?project= 拉取 (页面主数据源不变), 但拉到后
+        经 store.applyVersions 回写 — 2026-11-19 起 R17 的"暂不扩 store 接口"
+        解除 (damo: 配置页加版本后侧栏数据不更新, 操作接口要直接通知).
      3) "+版本" — R172 迭代: 原 stub (toast 提示) 换成真表单, 内联展开
         NewVersionForm (含 AI 解析输入, 与项目列表页共用组件), 创建成功刷新版本列表.
    关注点:
@@ -43,6 +44,7 @@ import ProjectLlmConfigPanel from '@/components/ProjectLlmConfigPanel.vue';
 import ProjectAdvancedOptionsPanel from '@/components/ProjectAdvancedOptionsPanel.vue';
 import ProjectOverviewPanel from '@/components/ProjectOverviewPanel.vue';
 import { useTagsStore } from '@/stores/tags';
+import { useProjectsStore } from '@/stores/projects';
 import { formatProjectTitle } from '@/lib/format-tab-title';
 
 /* ------------------------------------------------------------------ */
@@ -100,6 +102,7 @@ const project = ref<ProjectDetail | null>(null);
  *  盖). 必须在 project 声明后注册 — watch 的 getter 在 setup 阶段被同
  *  步调用一次建立依赖追踪, 提前引用 project 会撞 TDZ (跟 TaskDetailView
  *  同款踩坑). */
+const projectsStore = useProjectsStore();
 const tags = useTagsStore();
 watch(
   () => project.value?.name,
@@ -336,6 +339,11 @@ async function loadVersions(): Promise<void> {
   try {
     const data = await listVersions(projectId.value);
     versions.value = Array.isArray(data?.versions) ? data.versions : [];
+    // 2026-11-19: 回写 store — 侧栏 (versionsByProject) 跟着即时更新. 此前只写
+    // 页内局部 ref, 从本页建/改版本后切回侧栏版本数/版本名一直是旧数据 (damo
+    // 实证: 配置里加新版本, 侧栏项目数据没变化). 只在拉取成功时回写, 失败不动
+    // store (空数组会把侧栏版本数错误清零). 纯写入不发请求 — 页面本来就要拉.
+    projectsStore.applyVersions(projectId.value, versions.value);
   } catch {
     // 版本列表失败不阻断项目元数据展示 — 主区已成功, 版本区只显示空态 + 错误条.
     versions.value = [];

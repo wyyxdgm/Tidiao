@@ -53,6 +53,18 @@ export const useProjectsStore = defineStore('projects', () => {
     }
   }
 
+  /** 2026-11-19: 版本数据回写入口 — 版本增删改的页面 (e.g. ProjectDetailView
+   *  建版本/改版本) 把刚拉到的版本列表写进 store, 侧栏等读 versionsByProject
+   *  的视图即时跟着更新. 关注点: 纯写入不发请求 — 数据由调用方自己拉 (页面
+   *  本来就要刷), 不产生额外网络开销; 失败的拉取不要调它 (空数组会把侧栏
+   *  版本数错误清零). */
+  function applyVersions(projectId: string, versions: Version[]): void {
+    versionsByProject.value = {
+      ...versionsByProject.value,
+      [projectId]: versions,
+    };
+  }
+
   /** R49.11: 一次性加载所有版本 (不分项目). master projects-client.tsx:243-244
       refresh() 拉 /api/versions 一次后 filter(v.project_id === projectId).
       SPA 走无参 listVersions() 同口径, 用于项目卡片内联渲染版本列表. */
@@ -214,5 +226,5 @@ export const useProjectsStore = defineStore('projects', () => {
     archivedProjects.value = archivedProjects.value.filter((p) => p.id !== id);
   }
 
-  return { projects, archivedProjects, versionsByProject, loading, error, load, loadArchived, loadVersions, loadAllVersions, reorderProject, togglePin, toggleStar, renameProject, archiveProject, unarchiveProject, removeProjectLocally };
+  return { projects, archivedProjects, versionsByProject, loading, error, load, loadArchived, loadVersions, applyVersions, loadAllVersions, reorderProject, togglePin, toggleStar, renameProject, archiveProject, unarchiveProject, removeProjectLocally };
 });

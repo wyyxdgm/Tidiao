@@ -13,6 +13,7 @@ import { getScopeCounts, type ScopeCounts } from '@/api/stats';
 import { get } from '@/api/http';
 import { displayProjectName, UNCATEGORIZED_NAME } from '@/lib/project-display';
 import { resolveProjectExpanded } from '@/lib/resolve-project-expanded';
+import { matchProjectName } from '@/lib/project-filter';
 import { useSidebarDrawer } from '@/composables/useSidebarDrawer';
 import { useTaskEventSource, type GlobalEvent } from '@/composables/useTaskEventSource';
 
@@ -130,6 +131,11 @@ watch(
 
 /** 纯函数见 spa/src/lib/resolve-project-expanded.ts (镜像 master). */
 function isProjectExpanded(projectId: string): boolean {
+  // 2026-11-19: 筛选生效时命中项目强制展开 (用户在找项目, 直接亮出版本名省一击).
+  if (navFilter.value.trim()) {
+    const p = list.value.find((x) => x.id === projectId);
+    if (p && matchProjectName(p.name, navFilter.value)) return true;
+  }
   return resolveProjectExpanded(
     userExpanded.value,
     projectId,
@@ -414,6 +420,30 @@ function isProjectEmpty(p: Project): boolean {
 }
 
 const list = computed(() => projects.projects.filter((p) => !isProjectEmpty(p)));
+
+/* 2026-11-19: 项目导航快速筛选 — 老项目堆积列表过长时按名字过滤快速定位.
+   纯前端过滤不发请求 (damo 红线: 不加定时请求). 与 v532 已有的归档分组配合:
+   常年不用的项目右键「归档」收进「已归档」折叠组 (治列表长), 筛选框治「找得慢」.
+   过滤生效时命中项强制展开 — 版本数据 onMounted 已 loadAllVersions 全量拿过,
+   展开渲染不产生额外请求. 开始输入时顺手拉一次归档列表 (loadArchived 有缓存,
+   只发一次), 让归档老项目也能被筛到. */
+const navFilter = ref('');
+
+/** 渲染用项目列表 = list 过滤后子集. 无过滤词时原样返回 (置顶/收藏/拖拽顺序不变). */
+const visibleProjects = computed(() => {
+  if (!navFilter.value.trim()) return list.value;
+  return list.value.filter((p) => matchProjectName(p.name, navFilter.value));
+});
+
+/** 归档分组渲染列表 — 同一过滤词生效; 无过滤词返回全量. */
+const visibleArchived = computed(() => {
+  if (!navFilter.value.trim()) return projects.archivedProjects;
+  return projects.archivedProjects.filter((p) => matchProjectName(p.name, navFilter.value));
+});
+
+watch(navFilter, (q) => {
+  if (q.trim()) void projects.loadArchived();
+});
 
 /** R38: 全局看板数字 = 当前用户名下所有 project 的 scope counts 累加.
     master NavSidebar.tsx:257-266 同款 reduce. admin 视图下走 ownedProjects
@@ -1066,13 +1096,34 @@ onBeforeUnmount(() => {
       <div class="sidebar-section">
         <div class="sidebar-heading">
           <span>{{ t('nav.projectNav') }}</span>
-          <span class="sidebar-heading-count" :title="t('nav.projectCountTitle', { n: ownedProjects.length })">{{ ownedProjects.length }}</span>
+          <span
+            class="sidebar-heading-count"
+            :title="navFilter.trim() ? t('sidebarFilter.countTitle', { matched: visibleProjects.length, total: ownedProjects.length }) : t('nav.projectCountTitle', { n: ownedProjects.length })"
+          >{{ navFilter.trim() ? `${visibleProjects.length}/${ownedProjects.length}` : ownedProjects.length }}</span>
+        </div>
+        <!-- 2026-11-19: 项目导航快速筛选框 — 纯前端按名字过滤, 不发请求. -->
+        <div class="nav-filter-wrap">
+          <input
+            v-model="navFilter"
+            class="nav-filter"
+            type="text"
+            :placeholder="t('sidebarFilter.placeholder')"
+            :aria-label="t('sidebarFilter.ariaLabel')"
+          />
+          <button
+            v-if="navFilter"
+            class="nav-filter-clear"
+            :title="t('sidebarFilter.clear')"
+            :aria-label="t('sidebarFilter.clear')"
+            @click="navFilter = ''"
+          >×</button>
         </div>
         <div v-if="projects.loading" class="muted small">{{ t('nav.loading') }}</div>
       <div v-else-if="projects.error" class="form-error small">{{ projects.error }}</div>
       <div v-else-if="!list.length" class="muted small">{{ t('nav.noProjects') }}</div>
+      <div v-else-if="!visibleProjects.length" class="muted small">{{ t('sidebarFilter.noMatch') }}</div>
       <ul v-else class="project-tree">
-        <li v-for="p in list" :key="p.id" class="project-node">
+        <li v-for="p in visibleProjects" :key="p.id" class="project-node">
           <!-- R56-B6: 内层 div 承载 drop indicator (上下蓝线), outer div (project-row)
               承载 draggable + handlers. master NavigationTree.tsx:347-356 用外层 div 作
               draggable, 内层 button 渲染内容. SPA 改用同款: project-row 是 draggable
@@ -1269,18 +1320,20 @@ onBeforeUnmount(() => {
           只显示数量). 展开列归档项目行: 点击仍可打开项目 (归档 ≠ 删除,
           数据不动 URL 可访问), 右键 → 恢复 / 删除. 有归档项目才渲染整块,
           没归档时零视觉占用. -->
-      <div v-if="projects.archivedProjects.length" class="archived-block">
+      <!-- 2026-11-19: 归档分组接入筛选 — visibleArchived 同过滤词生效; 筛选时
+          归档命中项免点直接展开 (archivedOpen || filtering), 不让老项目藏在折叠里. -->
+      <div v-if="visibleArchived.length" class="archived-block">
         <button
           class="archived-header"
-          :aria-expanded="archivedOpen"
+          :aria-expanded="archivedOpen || !!navFilter.trim()"
           @click="toggleArchivedOpen"
         >
-          <span>{{ archivedOpen ? '▼' : '▶' }} 🗂 {{ t('nav.archivedGroup') }}</span>
-          <span class="archived-count">{{ projects.archivedProjects.length }}</span>
+          <span>{{ archivedOpen || navFilter.trim() ? '▼' : '▶' }} 🗂 {{ t('nav.archivedGroup') }}</span>
+          <span class="archived-count">{{ visibleArchived.length }}</span>
         </button>
-        <ul v-if="archivedOpen" class="archived-list">
+        <ul v-if="archivedOpen || navFilter.trim()" class="archived-list">
           <li
-            v-for="p in projects.archivedProjects"
+            v-for="p in visibleArchived"
             :key="p.id"
             class="archived-row"
             :class="{ 'archived-row--active': p.id === activeProjectId }"
@@ -1735,6 +1788,48 @@ onBeforeUnmount(() => {
   letter-spacing: 0;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
+}
+/* 2026-11-19: 项目导航筛选框 — heading 下方窄输入 + 行内清除钮. 纯前端过滤. */
+.nav-filter-wrap {
+  position: relative;
+  margin: 0 8px 6px;
+}
+.nav-filter {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 22px 4px 8px;
+  font-size: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--color-bg, transparent);
+  color: var(--color-text);
+  outline: none;
+}
+.nav-filter:focus {
+  border-color: var(--tw-blue-400, #60a5fa);
+}
+.nav-filter::placeholder {
+  color: var(--color-text-muted);
+}
+.nav-filter-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.nav-filter-clear:hover {
+  background: var(--tw-gray-200);
+  color: var(--color-text);
 }
 .sidebar-link {
   /* R38 v3: 居左对齐 — 覆盖 .btn 的 justify-content: center (assets/main.css:64),

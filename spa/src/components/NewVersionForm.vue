@@ -102,10 +102,13 @@ async function submit(): Promise<void> {
       feishu_sheet: newSheet.value.trim() || undefined,
       enable: newEnable.value,
     });
-    // 首个版本自动设当前版本 (master line 426-436).
+    // 首个版本自动设当前版本 (master line 426-436). PATCH 成功后同步 store 里
+    // 该项目的 current_version_id — 侧栏 ⭐ 当前版本标记 / 折叠态圆头像跳转
+    // 都读它, 不同步会一直指旧值.
     const proj = projectsStore.projects.find((x) => x.id === props.projectId);
     if (proj && !proj.current_version_id) {
       await apiUpdateProject(props.projectId, { current_version_id: v.id });
+      proj.current_version_id = v.id;
     }
     toast.success(t('projects.newVersion.created', { name: v.name }));
     emit('created', v);

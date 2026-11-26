@@ -1,0 +1,9 @@
+{
+  "sidebarFilter": {
+    "placeholder": "筛选项目…",
+    "ariaLabel": "筛选项目",
+    "clear": "清除筛选",
+    "countTitle": "筛出 {matched} 个 / 共 {total} 个",
+    "noMatch": "无匹配项目"
+  }
+}
