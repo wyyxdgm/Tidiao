@@ -5,8 +5,12 @@
    全程 AI 可读写 (ao pinlist 同一套 API)。
 
    关注点:
-   - 数据自拉: GET /api/tasks?limit=500 (裸数组, 已滤软删) + GET /api/pin-lists。
-     未分类 = 任务全集 − 已入列任务 (按 ref_id 差集)。
+   - 数据自拉: GET /api/tasks/page?statusGroup=all&limit=500 (TaskTrimmed 精简投影,
+     R-perf 2026-11-08: 之前用 /api/tasks?limit=500 全字段 = 5.3MB/次, 公网 lanproxy
+     隧道实测 7.7s — 拖拽后 refresh() 也全量重拉, 每次拖拽卡数秒。换 page 端点后
+     ~700KB, 再挂 getIfChanged (R165 ETag) → 数据没变的 refresh 直接 304 零 body)
+     + GET /api/pin-lists。未分类 = 任务全集 − 已入列任务 (按 ref_id 差集)。
+     两端点排序一致 (updated_at DESC, created_at DESC), 池顺序行为不变。
    - 拖拽 = 原生 HTML5 DnD (draggable + dataTransfer 带 taskId), drop 落到
      分类卡/未分类池; 跨列表拖 = 先摘旧列再入新列 (mv 语义, added_by=damo)。
    - 任务删除自动出列: db 层 deleteTask 级联清 pin_list_items (v521 红线补丁);
@@ -29,7 +33,7 @@ import {
   type PinListWithItems,
 } from '@/api/pin-lists';
 import { useToast } from '@/composables/useToast';
-import { get } from '@/api/http';
+import { get, getIfChanged } from '@/api/http';
 
 const router = useRouter();
 const route = useRoute();
@@ -75,6 +79,8 @@ const tasks = ref<TaskLite[]>([]);
 const projectNames = ref<Map<string, string>>(new Map());
 const lists = ref<PinListWithItems[]>([]);
 const loading = ref(true);
+/** R-perf: /api/tasks/page 的 ETag — 拖拽后的 refresh 拿它探 304, 没变零 body。 */
+let tasksEtag: string | null = null;
 
 const newListTitle = ref('');
 const renamingId = ref<string | null>(null);
@@ -101,11 +107,18 @@ async function refresh() {
   try {
     const [listsRes, tasksRes, projectsRes] = await Promise.all([
       listPinLists(),
-      get<{ length: number } & TaskLite[]>('/api/tasks?limit=500'),
+      getIfChanged<{ items: TaskLite[]; total: number; hasMore: boolean }>(
+        '/api/tasks/page?statusGroup=all&limit=500',
+        tasksEtag,
+      ),
       get<{ projects: Array<{ id: string; name: string }> }>('/api/projects'),
     ]);
     lists.value = listsRes.lists;
-    tasks.value = tasksRes as unknown as TaskLite[];
+    // changed=false (304) → data=null, 沿用内存 tasks (拖拽后多数 refresh 走这条, 零传输)
+    if (tasksRes.changed && tasksRes.data) {
+      tasks.value = tasksRes.data.items ?? [];
+    }
+    tasksEtag = tasksRes.etag;
     projectNames.value = new Map(projectsRes.projects.map((p) => [p.id, p.name]));
   } finally {
     loading.value = false;

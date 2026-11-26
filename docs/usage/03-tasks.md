@@ -399,6 +399,12 @@ R165 一期上线后实测「任意 tab 点击还是转圈圈很久」——根�
 - **实现**：`spa/src/components/CategoryBoardView.vue`（拖拽状态 dragListId/dragListEdge + dragOverIdx/dragOverIdxList；`moveTo(list, taskId, insertIdx?)` 支持插入索引 + 同列 reorder；把手 dragstart 挂 grip 元素防与任务拖拽冲突）+ `spa/src/api/pin-lists.ts`（新增 `reorderPinLists`，注意后端契约 body 包 `{orders}` 一层）。后端零改动（排序接口本就齐：列表 PUT + 条目 reorder）。
 - **验证**：vite dev + chrome-devtools 合成 DnD 事件实测——分类拖到右半边缘线亮 + 顺序重排 + PUT 200 + 刷新保持；任务跨列插入位置正确（插目标卡前而非 append）；同列两任务拖动反转顺序 + 刷新保持；卡片 13px/padding 9px 11px/column 布局生效。
 
+### 功能点：分类视图数据源换精简投影端点（2026-11-08 性能修复）
+
+- **是什么**：修复「`/global?mode=category` 数据加载慢」——分类视图原来自拉 `GET /api/tasks?limit=500` **全字段**端点（含 prompt/result/metadata 全文），单次 payload 实测 **5.3MB**，公网隧道场景传输可达数秒；且拖拽/摘出后 `refresh()` 全量重拉 = 每次操作卡数秒。现在换 `/api/tasks/page?statusGroup=all&limit=500`（TaskTrimmed 精简投影 ~700KB）+ 挂 `getIfChanged`（R165 ETag）——数据没变的 refresh 直接 304 零 body。两端点排序一致（`updated_at DESC, created_at DESC`），未分类池顺序行为不变；`/api/tasks/page` 上限同步 200→500（测试断言 clamp）。
+- **实现**：`spa/src/components/CategoryBoardView.vue`（换端点 + `tasksEtag` 模块级变量）+ `src/app/api/tasks/page/route.ts`（`MAX_LIMIT` 500）+ `route.test.ts`（501 条事务批量 insert 验 clamp）。
+- **验证**：vitest 全绿（含新 clamp 用例）；`spa npm run build` 绿；304 零 body 行为由 route.test.ts ETag 用例覆盖。
+
 ### 功能点：全局看板分类视图接入筛选（2026-10-13）
 
 - **是什么**：修复 damo 反馈「`/global?mode=category` 下状态 chip / 搜索框不管用」——分类视图组件自拉数据（`/api/tasks?limit=500`）原本完全不感知 URL 筛选。现在全局看板把 chip 行选中集（`statuses`/`statusGroup`）+ 搜索词（`q`）传进分类视图：**未分类池**和**分类列内任务卡**按状态 + 标题过滤；missing 灰条恒显（清理入口）、idea/node 条目不参与任务筛选；分类列计数显示可见数；未分类池被筛空时文案区分「当前筛选下无任务」（滤前有料）vs「全部任务已归组」（滤前就空）。筛选只影响展示，不动 pin 关系。

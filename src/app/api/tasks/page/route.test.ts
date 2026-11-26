@@ -151,4 +151,27 @@ describe("GET /api/tasks/page: ETag", () => {
     };
     expect(body2.items.find((i) => i.id === t.id)!.queued_reason).toBeNull();
   });
+
+  it("clamps limit>500 down to 500 (R-perf 2026-11-08: 上限 200→500, 分类视图全量池用)", async () => {
+    // 501 条走事务批量 insert — createTask 逐条 fsync 会超 5s 测试超时
+    const owner = getDb().prepare("SELECT owner_id FROM projects WHERE id = ?").get(projectId) as { owner_id: string };
+    const ins = getDb().prepare(
+      `INSERT INTO tasks (id, title, prompt, status, owner_id, project_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`
+    );
+    getDb().transaction(() => {
+      const now = new Date().toISOString();
+      for (let i = 0; i < 501; i++) ins.run(uuidv4(), `bulk-${i}`, "p", owner.owner_id, projectId, now, now);
+    })();
+    // 超上限 → 不报错, clamp 到 MAX_LIMIT=500 (之前 200 会截掉 301 条, 分类池缺行)
+    const res = await GET(makeReq(url({ statusGroup: "all", limit: "5000", offset: "0" })));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { items: unknown[] };
+    expect(body.items.length).toBe(500);
+    // 上限内的 500 也放行 (category 视图真实参数)
+    const res2 = await GET(makeReq(url({ statusGroup: "all", limit: "500", offset: "0" })));
+    expect(res2.status).toBe(200);
+    const body2 = (await res2.json()) as { items: unknown[] };
+    expect(body2.items.length).toBe(500);
+  });
 });

@@ -14,7 +14,9 @@
 //   - version: 可选, 收窄到某 version (与 project 同时传)
 //   - unversioned=true: 仅 project 下的未绑定 version 任务
 //   - includeDeleted=true: 含软删 (默认过滤)
-//   - limit: 默认 50, 上限 200 (挡超大页)
+//   - limit: 默认 50, 上限 500 (挡超大页; R-perf 2026-11-08 从 200 放宽 —
+//       TaskTrimmed 精简投影 ~1.4KB/行, 500 行 ≈ 700KB gzip 后 ~150KB, 安全;
+//       分类视图 CategoryBoardView 全量任务池需要 500 上限)
 //   - offset: 默认 0
 //   - q: 可选, 非空时服务端 LIKE 搜索 title/description/prompt (R114 后台搜索, 大小写不敏感).
 //       与客户端 matchesTaskSearch 协同: q 命中时服务端已收窄, 客户端 useMemo 过滤变为 no-op.
@@ -60,7 +62,7 @@ const PAGE_ALL_STATUSES: ReadonlySet<string> = new Set<string>([
 ]);
 
 const DEFAULT_LIMIT = 50;
-const MAX_LIMIT = 200;
+const MAX_LIMIT = 500;
 
 export async function GET(request: NextRequest) {
   const userId = request.headers.get("x-user-id");
