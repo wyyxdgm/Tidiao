@@ -12,7 +12,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { patch, post, HttpError } from '@/api/http';
-import { useAvailableModels } from '@/composables/useAvailableModels';
+import { useLlmConfigOptions } from '@/composables/useLlmConfigOptions';
 import Button from './Button.vue';
 import Checkbox from './Checkbox.vue';
 import Input from './Input.vue';
@@ -68,7 +68,7 @@ interface Props {
   /** R56-A4.10: 给 running 状态显示"配置将在下次恢复/重启时生效"提示. */
   status?: string;
   initialAutoApprove?: boolean;
-  initialModel?: string | null;
+  initialLlmConfigId?: string | null;
   initialEffort?: string | null;
   initialMaxTurns?: number | null;
   /** R143 五轮: 当前 task 归属 — /goal / /loop slash command 创建新 task /
@@ -76,7 +76,7 @@ interface Props {
       暴露 (未在 SPA 消费), 不引进来 — 走默认行为. */
   contextProjectId?: string | null;
   contextVersionId?: string | null;
-  contextModel?: string | null;
+  contextLlmConfigId?: string | null;
   contextEffort?: string | null;
 }
 const props = withDefaults(defineProps<Props>(), {
@@ -84,12 +84,12 @@ const props = withDefaults(defineProps<Props>(), {
   disabledReason: '',
   status: '',
   initialAutoApprove: false,
-  initialModel: null,
+  initialLlmConfigId: null,
   initialEffort: null,
   initialMaxTurns: null,
   contextProjectId: null,
   contextVersionId: null,
-  contextModel: null,
+  contextLlmConfigId: null,
   contextEffort: null,
 });
 
@@ -200,7 +200,10 @@ watch(text, () => { autoresize(); });
 
 const autoApprove = ref<boolean>(props.initialAutoApprove);
 const showAdvanced = ref<boolean>(false);
-const advModel = ref<string>(props.initialModel ?? '');
+/** 选配置 (非模型名): value = llm_config_id, '' = 默认（按解析链）.
+    旧 advModel (task.model 字符串) 已废弃 — 只换模型名不换端点, 内置占位名在
+    当前端点不存在必报「没有这个模型」(2026-11-19 实证). */
+const advConfigId = ref<string>(props.initialLlmConfigId ?? '');
 const advEffort = ref<string>(props.initialEffort ?? '');
 const advMaxTurns = ref<string>(
   props.initialMaxTurns != null ? String(props.initialMaxTurns) : '',
@@ -215,15 +218,15 @@ const EFFORT_OPTIONS = computed(() => [
   { value: 'max', label: 'max' },
 ]);
 
-// R56-B4: 模型下拉统一走 useAvailableModels() (configured + builtin + used 三源并集),
-// 取代 R19 简化的本地 MODEL_OPTIONS (只有 4 条且不含用户已配置的).
-const { options: modelOptions, loading: modelOptionsLoading } = useAvailableModels();
+// 选配置下拉: 聊天场景专用 useLlmConfigOptions (真实 llm_configs, 端点跟配置一起切).
+// 配置编辑场景 (Settings/Templates 等) 的 model 名建议仍走 useAvailableModels.
+const { options: configOptions, loading: configOptionsLoading } = useLlmConfigOptions();
 
 watch(
-  () => [props.initialAutoApprove, props.initialModel, props.initialEffort, props.initialMaxTurns],
+  () => [props.initialAutoApprove, props.initialLlmConfigId, props.initialEffort, props.initialMaxTurns],
   () => {
     autoApprove.value = props.initialAutoApprove;
-    advModel.value = props.initialModel ?? '';
+    advConfigId.value = props.initialLlmConfigId ?? '';
     advEffort.value = props.initialEffort ?? '';
     advMaxTurns.value = props.initialMaxTurns != null ? String(props.initialMaxTurns) : '';
   },
@@ -249,16 +252,19 @@ async function toggleAutoApprove(): Promise<void> {
     旧 R56-A4.10 留 保存/取消 按钮是过度设计 — master 端 model/effort/maxTurns
     都是 onChange 实时 PATCH, 不需要两步提交. 这里保持 sync 实时保存语义,
     失败时回滚 + Toast 报错. */
+/** 选配置: patch 同时清 task.model (关键 — resolveLlmConfig 里 task.model 旧值
+    会在无 send-time override 时覆盖配置里的 model, 不清 = 端点换了模型名没换,
+    必炸「没有这个模型」). '' = 默认（按解析链）→ 双清 (llm_config_id + model). */
 async function setModel(v: string | null): Promise<void> {
-  const prev = advModel.value;
+  const prev = advConfigId.value;
   const next = v ?? '';
-  advModel.value = next;
-  if (next === (props.initialModel ?? '')) return;
+  advConfigId.value = next;
+  if (next === (props.initialLlmConfigId ?? '')) return;
   try {
-    await patch(`/api/tasks/${props.taskId}`, { model: next || null });
+    await patch(`/api/tasks/${props.taskId}`, { llm_config_id: next || null, model: null });
     emit('settings-changed');
   } catch (e) {
-    advModel.value = prev;
+    advConfigId.value = prev;
     if (e instanceof HttpError) {
       toast.error(t('tasks.input.modelFailedMsg', { msg: e.message }));
     } else {
@@ -458,7 +464,7 @@ async function handleSlashGoal(prompt: string, original: string): Promise<void> 
       autoApprove: true,
       project_id: props.contextProjectId || undefined,
       version_id: props.contextVersionId || undefined,
-      model: props.contextModel || undefined,
+      llm_config_id: props.contextLlmConfigId || undefined,
       effort: props.contextEffort || undefined,
     });
     toast.success(t('tasks.input.goalCreated', { id: created.id.slice(0, 8) }));
@@ -763,7 +769,7 @@ const placeholder = computed<string>(() => {
       <div class="adv-grid">
         <label class="adv-cell">
           <span class="adv-label">{{ t('tasks.chat.modelLabel') }}</span>
-          <Select :model-value="advModel" :options="modelOptions" :disabled="modelOptionsLoading" @update:model-value="(v) => void setModel(v)" />
+          <Select :model-value="advConfigId" :options="configOptions" :disabled="configOptionsLoading" @update:model-value="(v) => void setModel(v)" />
         </label>
         <label class="adv-cell">
           <span class="adv-label">{{ t('tasks.chat.effortLabel') }}</span>

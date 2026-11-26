@@ -24,7 +24,7 @@ import { useI18n } from 'vue-i18n';
 import { get, post, HttpError } from '@/api/http';
 import { createTaskStreamSubscription } from '@/composables/useTaskStream';
 import { useToast } from '@/composables/useToast';
-import { useAvailableModels } from '@/composables/useAvailableModels';
+import { useLlmConfigOptions } from '@/composables/useLlmConfigOptions';
 import { useMediaQuery } from '@/composables/useMediaQuery';
 import Input from '@/components/Input.vue';
 import Checkbox from '@/components/Checkbox.vue';
@@ -113,6 +113,8 @@ interface TaskDetail {
   result: string | null;
   error: string | null;
   model: string | null;
+  /** 绑定的 LLM 配置 id (选配置下拉的当前值; null = 走解析链默认). GET /api/tasks/[id] 已返回. */
+  llm_config_id: string | null;
   effort: string | null;
   max_turns: number | null;
   auto_approve?: number;
@@ -228,7 +230,10 @@ const pendingDialogs = ref<PendingDialog[]>([]);
 
 const newPrompt = ref<string>('');
 const showAdvanced = ref<boolean>(false);
-const advancedModel = ref<string>('');
+/** 选配置 (非模型名): value = llm_config_id, '' = 默认（按解析链）. POST 创建时
+    直接绑配置, 端点+key+模型一起切 (2026-11-19 实证: 只换模型名不换端点必报
+    「没有这个模型」). */
+const advancedConfigId = ref<string>('');
 const advancedEffort = ref<string>('high');
 const advancedMaxTurns = ref<string>('');
 const advancedAutoApprove = ref<boolean>(true);
@@ -328,10 +333,16 @@ watch(effectiveProjectId, () => {
 /** toolbar 常显当前「模型 · 强度」— R220「没法选模型、思考程度」: advanced 折在
     齿轮后不可见, 常显当前值 + 点击展开, 模型/强度从隐藏项变成一眼可见. */
 const advancedSummary = computed<string>(() => {
-  const model = advancedModel.value || t('tasks.chat.defaultModel');
+  const opt = configOptions.value.find((o) => o.value === advancedConfigId.value);
+  const model = opt && opt.value ? opt.label : t('tasks.chat.defaultModel');
   const eff = advancedEffort.value || 'high';
   return `${model} · ${eff}`;
 });
+
+/** 选配置下拉: 聊天场景专用 useLlmConfigOptions (真实 llm_configs, 端点跟配置
+    一起切). 取代旧 useAvailableModels 三源并集模型名 (builtin 占位名在当前端点
+    不存在, 选了必报「没有这个模型」, 2026-11-19 实证). */
+const { options: configOptions, loading: configOptionsLoading } = useLlmConfigOptions();
 
 /** R220: 新建模式面包屑显示所选项目 (选择器联动), 非 props 死值. */
 const effectiveProjectName = computed<string>(() => {
@@ -342,11 +353,6 @@ const effectiveProjectName = computed<string>(() => {
   }
   return props.project?.name ?? '—';
 });
-
-/** R56-B5: 模型下拉走 useAvailableModels() — 跟 master chat-view.tsx:85 同源,
-    数据 = configured (用户 llm_configs.model) + builtin (MODEL_OPTIONS 兜底) +
-    used (历史 task.model). 取代旧 R19 写死的 advancedModel="" (UI 暴露但无源). */
-const { options: modelOptions, loading: modelOptionsLoading } = useAvailableModels();
 
 const EFFORT_OPTIONS_ADV: { value: string; label: string }[] = [
   { value: 'low', label: 'low' },
@@ -652,7 +658,7 @@ async function createTask(): Promise<void> {
       autoApprove: advancedAutoApprove.value,
       effort: advancedEffort.value || 'high',
       maxTurns: advancedMaxTurns.value ? parseInt(advancedMaxTurns.value, 10) : undefined,
-      model: advancedModel.value || undefined,
+      llm_config_id: advancedConfigId.value || undefined,
     });
 
     /* 上传附件 */
@@ -1475,12 +1481,12 @@ export const TaskTranscriptEmbed = defineComponent({
             :disabled="!!taskDetail.deleted_at"
             :disabled-reason="taskDetail.deleted_at ? t('tasks.chat.taskDeleted') : ''"
             :initial-auto-approve="!!taskDetail.auto_approve"
-            :initial-model="taskDetail.model"
+            :initial-llm-config-id="taskDetail.llm_config_id"
             :initial-effort="taskDetail.effort"
             :initial-max-turns="taskDetail.max_turns"
             :context-project-id="taskDetail.project_id"
             :context-version-id="taskDetail.version_id"
-            :context-model="taskDetail.model"
+            :context-llm-config-id="taskDetail.llm_config_id"
             :context-effort="taskDetail.effort"
           />
         </template>
@@ -1600,20 +1606,20 @@ export const TaskTranscriptEmbed = defineComponent({
             </div>
 
             <!-- 高级配置 (master chat-view.tsx:849-891 同款 4 行: model + effort +
-                 maxTurns + autoApprove, 2 列 sm+ grid). SPA 之前漏 model 行, 导致
-                 advancedModel ref 在 POST body 写出但 UI 完全暴露 → 用户看不到模型
-                 下拉. 接 useAvailableModels() 后 model 选项 = configured + builtin
-                 + used 三源并集, 跟 TaskMessageInput/Templates/Settings 同源. -->
+                 maxTurns + autoApprove, 2 列 sm+ grid). 「模型」行 = 选配置
+                 (useLlmConfigOptions): 选中绑 task.llm_config_id, 端点+key+模型
+                 一起切. 旧三源并集「模型名」下拉已废弃 (builtin 占位名在当前端点
+                 不存在, 选了必报「没有这个模型」, 2026-11-19 实证). -->
             <div v-if="showAdvanced" class="cv-advanced">
               <div class="cv-advanced-grid">
                 <div class="cv-advanced-row">
                   <label class="cv-advanced-label">{{ t('tasks.chat.modelLabel') }}</label>
                   <Select
-                    :model-value="advancedModel"
-                    :options="modelOptions"
-                    :disabled="modelOptionsLoading"
+                    :model-value="advancedConfigId"
+                    :options="configOptions"
+                    :disabled="configOptionsLoading"
                     class-name="cv-advanced-select"
-                    @update:model-value="(v: string | null) => { advancedModel = v ?? ''; }"
+                    @update:model-value="(v: string | null) => { advancedConfigId = v ?? ''; }"
                   />
                 </div>
                 <div class="cv-advanced-row">

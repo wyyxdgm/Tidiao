@@ -1,0 +1,6 @@
+{
+  "chatSession": {
+    "llmConfigDefaultLabel": "Default (resolution chain)",
+    "llmConfigPlatformTag": "[Platform]"
+  }
+}

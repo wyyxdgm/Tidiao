@@ -13,7 +13,8 @@ import { getIdea, getIdeaNode } from "@/lib/db/ideas";
 import { stringifyStrArray } from "@/lib/json-array";
 import { getRuntime } from "@/lib/runtime/agent-runtime";
 import { parseTimeoutMinutes, MIN_TASK_TIMEOUT_MINUTES, MAX_TASK_TIMEOUT_MINUTES } from "@/lib/db/settings";
-import { getLlmPrices, getCostBaselineConfigId } from "@/lib/db/llm-configs";
+import { getLlmPrices, getCostBaselineConfigId, getLlmConfigById, isUserGrantedAdminLlm } from "@/lib/db/llm-configs";
+import { getUserById } from "@/lib/db/users";
 import { priceCoefficient } from "@/lib/runtime/cost-estimate";
 import { readCachedCardSummary } from "@/lib/runtime/card-summary-store";
 import { readCachedResultLayers } from "@/lib/runtime/result-layers-store";
@@ -167,7 +168,7 @@ export async function PATCH(
   //   override (持久化在 metadata, 不在 tasks 列), 单独抽出处理 (见下方), 不进这集合.
   // progress/progress_note (v517 / R196): agent 每轮自报完成度 0-100 + 依据.
   //   progress_source 由这里按语义固定 'manual' (agent/人工经 API 报都算直接修正).
-  const ALLOWED_FIELDS = new Set(["title", "description", "prompt", "priority", "cwd", "model", "allowed_tools", "max_turns", "effort", "tags", "metadata", "auto_approve", "requirement_id", "awaiting_reason", "progress", "progress_note", "idea_id", "node_id", "work_class"]);
+  const ALLOWED_FIELDS = new Set(["title", "description", "prompt", "priority", "cwd", "model", "allowed_tools", "max_turns", "effort", "tags", "metadata", "auto_approve", "requirement_id", "awaiting_reason", "progress", "progress_note", "idea_id", "node_id", "work_class", "llm_config_id"]);
   const updates: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body)) {
     if (ALLOWED_FIELDS.has(key)) {
@@ -217,6 +218,31 @@ export async function PATCH(
       { error: "work_class must be fix/feature/plan/ops", code: "WORK_CLASS_INVALID" },
       { status: 400 }
     );
+  }
+  // 聊天框「选配置」: llm_config_id 非 null → 配置必须存在且当前 user 可用
+  //   (self = 本人 user 配置 / admin = 已授权的平台配置 / project = 归属本任务).
+  //   非法值拒 404/403, 不静默吞 (ALLOWED_FIELDS 静默丢字段有实证教训, 见 0823 1e7d4744).
+  //   null = 清绑配置 → 走解析链默认 (前端选「默认（按解析链）」时同时清 model).
+  if (updates.llm_config_id !== undefined && updates.llm_config_id !== null) {
+    const cfg = getLlmConfigById(updates.llm_config_id as string);
+    if (!cfg) {
+      return NextResponse.json(
+        { error: "LlmConfig not found", code: "LLM_CONFIG_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+    const user = getUserById(userId);
+    const task = getTaskById(id, userId)!;
+    const usable =
+      (cfg.owner_type === "user" && cfg.owner_id === userId) ||
+      (cfg.owner_type === "admin" && !!user && isUserGrantedAdminLlm(userId, user.role)) ||
+      (cfg.owner_type === "project" && !!task.project_id && cfg.owner_id === task.project_id);
+    if (!usable) {
+      return NextResponse.json(
+        { error: "LlmConfig not usable by current user", code: "LLM_CONFIG_FORBIDDEN" },
+        { status: 403 }
+      );
+    }
   }
   // tags/allowed_tools/metadata 在 DB 里是 JSON 字符串列, 但 JSON 客户端会自然地
   // 把它们当数组/对象传 (2026-08-25 实测: tags 传数组 -> better-sqlite3 把数组值
