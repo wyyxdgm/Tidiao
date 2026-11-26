@@ -1,0 +1,10 @@
+{
+  "overviewDispatch": {
+    "notePlaceholder": "备注或回答… 任务会带着概览全文 + 上面这句派给项目",
+    "dispatchBtn": "派发任务",
+    "doneTitle": "✅ 已派发并启动",
+    "viewTask": "查看任务",
+    "startedFailedWarn": "任务已创建但启动失败，请到任务页手动启动",
+    "dispatchFailed": "派发失败: {msg}"
+  }
+}

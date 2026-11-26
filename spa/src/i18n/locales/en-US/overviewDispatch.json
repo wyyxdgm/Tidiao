@@ -1,0 +1,10 @@
+{
+  "overviewDispatch": {
+    "notePlaceholder": "Note or answer… the task gets the full overview plus the selected sentence above",
+    "dispatchBtn": "Dispatch task",
+    "doneTitle": "✅ Dispatched and started",
+    "viewTask": "View task",
+    "startedFailedWarn": "Task created but failed to start — start it manually on the task page",
+    "dispatchFailed": "Dispatch failed: {msg}"
+  }
+}

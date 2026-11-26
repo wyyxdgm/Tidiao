@@ -9,7 +9,7 @@
 //  - PUT body = {markdown: string}. 后端有大小上限, 超了 400.
 //  - owner 隔离: 非 owner 一律 404 (不暴露项目存在性).
 
-import { get, put, del } from './http';
+import { get, put, del, post } from './http';
 
 export interface ProjectOverview {
   /** 是否已写过. false = 空态. */
@@ -37,4 +37,26 @@ export function saveProjectOverview(
 /** 删概览. 后端对「本来就没有」返 404. */
 export function deleteProjectOverview(projectId: string): Promise<{ ok: true }> {
   return del<{ ok: true }>(`/api/projects/${projectId}/overview`);
+}
+
+/** 概览备注派发结果 —— POST /api/projects/[id]/overview-dispatch 响应. */
+export interface OverviewDispatchResult {
+  task: { id: string; title: string; status: string; type: string | null };
+  /** false = 任务已创建但启动失败, 需手动 start. */
+  started: boolean;
+  project_id: string;
+}
+
+/**
+ * 概览备注派发: 选中的概览原句 + 用户备注 → 组装成任务派发给该项目.
+ * prompt 内含收尾回写概览的硬指令 (闭环). quote/note 超限后端 400 不截断.
+ */
+export function dispatchOverviewNote(
+  projectId: string,
+  body: { quote: string; note: string },
+): Promise<OverviewDispatchResult> {
+  return post<OverviewDispatchResult>(
+    `/api/projects/${projectId}/overview-dispatch`,
+    body,
+  );
 }
