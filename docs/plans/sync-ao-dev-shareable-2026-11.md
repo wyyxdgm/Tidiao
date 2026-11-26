@@ -67,11 +67,12 @@
 4. commit 首行 `feat|fix(scope): ...` + 尾部撤销命令；push 由主任务统一执行
 5. 同步更新对应 `docs/usage/*.md`（若该功能在 ao-dev 有 usage 文档段）
 
-## 状态
+## 状态（2026-11-26 全部落地，26 个移植 commit）
 
-- [ ] Wave A
-- [ ] Wave B
-- [ ] Wave C
-- [ ] Wave D
-- [ ] Wave E
-- [ ] 全量 build + vitest 复核 + push origin main
+- [x] Wave A · 后端传输层 8 项 → 9 commit（补携清单外依赖 ecd8cc6e grader 沙盒，a4381fb）
+- [x] Wave B · 聊天会话域 2 项 → 2 commit（e54baa2 llm_config_id / 12ca048 会话收藏）
+- [x] Wave C · 任务看板域 6 项 → 6 commit（2e0f07a v533 run_at / 9fe98ce set-status+列拖拽 等）
+- [x] Wave D · LLM 余量圈 R260 → 3 commit（d108183 后端 / 49532c2 SPA / 6872e7b DeepSeek 余额型）
+- [x] Wave E1 · 侧栏筛选 / HistoryNav / 说人话 → 3 commit（0f2335b / 9f6f9cf / c6b7a45）
+- [x] Wave E2 · 概览选句派发 / MCP 裁剪 → 3 commit（9bbf038 / 19f2672 / 2c9bfcb）
+- [x] 全量复核：spa vitest 257/257、spa build exit 0、根 next build exit 0；已 push origin main
