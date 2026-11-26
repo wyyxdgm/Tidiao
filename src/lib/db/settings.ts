@@ -19,6 +19,7 @@
 //    AgentRuntime 构造函数里读的, 那里抛错等于整个 runtime 起不来。
 
 import { getDb } from "./index";
+import { getProjectConfig } from "./project-configs";
 
 // 任务壁钟超时(分钟)的默认值与边界。
 // 30 = 本特性上线前的硬编码值, 也是库里没值时的兜底, 保证不配置时行为完全一致。
@@ -481,4 +482,55 @@ export function getSummaryLlmConfigId(): string | null {
   const raw = getSetting(KEY_SUMMARY_LLM_CONFIG_ID);
   if (raw !== null && raw.trim() !== "") return raw.trim();
   return null;
+}
+
+// 🆕 agent_mcp_disabled_servers (2026-11-20): 运行时不给 agent 注入哪些 MCP server
+//   的工具 schema. 典型场景 = 裁掉 CLI 层户口 .claude.json 全局配的 chrome-devtools
+//   (30 个工具 schema ≈ 8k token, 纯开发任务用不上) —— 配 server 名数组, query 时
+//   以 disallowedTools: ["mcp__<server>"] 传入, SDK 把这些工具从模型视野移除
+//   (schema 不注入). 链: project_configs 同名 key (显式值, 含 "[]" = 本项目强制
+//   全开) 覆盖 → app_settings 全局 → 默认 [] = 全开 (与上线前行为一致).
+//   写入口: PUT /api/projects/[id]/config/agent_mcp_disabled_servers (项目级) /
+//   setSetting (全局), 值 = JSON 字符串数组, 如 '["chrome-devtools"]'.
+export const KEY_AGENT_MCP_DISABLED_SERVERS = "agent_mcp_disabled_servers";
+
+// 平台功能 MCP server — 裁掉会破坏平台自身能力 (review 状态机依赖 await_user /
+// refine; media 是图片视频生成), 即使被配置也强制忽略 + warn.
+const PROTECTED_MCP_SERVERS = new Set(["media", "review"]);
+
+// 功能: 解析一段配置值为「禁用 MCP server 名」数组. 非法值一律 warn + 返回 []
+//   (与 max_concurrency 脏值回退套路一致 —— 一个坏设置不该把任务搞挂).
+function parseAgentMcpDisabledServers(raw: string | null, source: string): string[] {
+  if (raw === null || raw.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    console.warn(`[settings] ${source} 的 agent_mcp_disabled_servers 不是合法 JSON, 回退全开`);
+    return [];
+  }
+  if (!Array.isArray(parsed) || parsed.some((v) => typeof v !== "string")) {
+    console.warn(`[settings] ${source} 的 agent_mcp_disabled_servers 不是字符串数组, 回退全开`);
+    return [];
+  }
+  const names = parsed.map((v) => (v as string).trim()).filter(Boolean);
+  const protectedHit = names.filter((n) => PROTECTED_MCP_SERVERS.has(n));
+  if (protectedHit.length > 0) {
+    console.warn(
+      `[settings] agent_mcp_disabled_servers 含平台功能 server ${protectedHit.join("/")}, 已忽略 (裁掉会破坏 review 状态机 / 媒体生成)`
+    );
+  }
+  return names.filter((n) => !PROTECTED_MCP_SERVERS.has(n));
+}
+
+// 功能: 解析本次任务生效的「禁用 MCP server」列表. 项目级配置存在且非空串 → 用
+//   项目值 (显式 "[]" = 本项目强制全开, 覆盖全局禁用); 否则用全局值; 都没配 = [].
+export function resolveAgentMcpDisabledServers(projectId?: string | null): string[] {
+  if (projectId) {
+    const entry = getProjectConfig(projectId, KEY_AGENT_MCP_DISABLED_SERVERS);
+    if (entry !== null && entry.value.trim() !== "") {
+      return parseAgentMcpDisabledServers(entry.value, `project ${projectId}`);
+    }
+  }
+  return parseAgentMcpDisabledServers(getSetting(KEY_AGENT_MCP_DISABLED_SERVERS), "global");
 }

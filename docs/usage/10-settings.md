@@ -377,6 +377,25 @@
   4. 删除：走确认框，不级联——intake 会话历史保留，只是渠道失效。
 - **实现**：面板 `spa/src/components/ChannelsPanel.vue`（挂 Settings channels tab）+ `spa/src/api/channels.ts`；API `/api/channels`（GET owner 列表连带 project/role 名 + POST）/ `[id]`（PATCH / DELETE）。**secret / webhook_secret 一律不回传**（列表只有 `has_secret` 布尔）；错误码 `CHANNEL_NOT_FOUND` / `ROLE_NOT_FOUND` / `INVALID_CHANNEL`（no existence leak）。db 层 CRUD 见 `src/lib/db/channel-configs.ts`（v516，凭据 AES-256-GCM）；intake 消费链路见 [`13-intake-bot.md`](13-intake-bot.md)。
 
+### 功能点：agent MCP server 裁剪（agent_mcp_disabled_servers，2026-11-20）
+
+- **是什么**：配置哪些 MCP server 的工具**不注入**给该项目的 agent（schema 从模型视野移除，SDK `disallowedTools` 语义）。背景：CLI 层户口 `.claude.json` 全局配的 `chrome-devtools`（30 个工具）≈ 8k token/任务，纯开发任务用不上却每任务都付。
+- **怎么配**：
+  - 项目级（推荐）：`PUT /api/projects/[id]/config/agent_mcp_disabled_servers`，body `{"value":"[\"chrome-devtools\"]"}`（JSON 字符串数组）。一行命令示例：
+    ```bash
+    curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+      -d '{"value":"[\"chrome-devtools\"]"}' \
+      http://localhost:13000/api/projects/<projectId>/config/agent_mcp_disabled_servers
+    ```
+  - 全局：`setSetting("agent_mcp_disabled_servers", '["chrome-devtools"]')`（SQL / 脚本直写 `app_settings`）。
+- **语义**：
+  - 元素是 **server 名**（如 `chrome-devtools`），不是完整工具名；运行时自动加 `mcp__<server>` 前缀，整个 server 全部工具一起裁。
+  - 项目显式 `"[]"` = 本项目强制全开（覆盖全局禁用）；都没配 = 全开（与上线前行为一致）。
+  - 🔴 `media` / `review` 是平台功能 server（review 状态机 / 媒体生成依赖），配了也会被**强制过滤 + warn**。
+  - 脏值（非法 JSON / 非字符串数组）→ warn + 回退全开，不抛错。
+  - 改完**下一次任务启动即生效**；已在跑的任务不受影响（`disallowedTools` 只在 query 传一次，start/compact/resume 三处同参重传）。
+- **实现原理（开发者参考）**：解析链 `src/lib/db/settings.ts` `resolveAgentMcpDisabledServers()`（项目覆盖全局 + 脏值回退 + 保护过滤）；接入 `src/lib/runtime/active-session.ts` `buildDisallowedTools()`；完整解析链文档 → [`docs/config-resolution.md`](../config-resolution.md) §3.7。回归测试 `src/lib/db/settings.test.ts`（8 条）。
+
 ## 常见问题
 
 **Q: 配置了 fallback 链后什么情况会触发切换？**

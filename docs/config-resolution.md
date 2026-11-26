@@ -206,6 +206,47 @@ app_settings.max_concurrency → 2
 
 ---
 
+## 3.7 agent MCP server 裁剪（agent_mcp_disabled_servers，2026-11-20）
+
+### 解决什么问题
+
+MCP server 的**工具 schema 按任务全量注入**模型上下文。CLI 层户口（`$CLAUDE_CONFIG_DIR/.claude.json`）全局配的 `chrome-devtools`（30 个工具）≈ 8k token/任务，纯开发任务用不上却每任务都付。本配置让指定 server 的工具**从模型视野移除**（SDK `disallowedTools` 语义 = schema 不注入），省 token 且模型不会被无关工具分心。
+
+### Fallback 链
+
+```
+project_configs.agent_mcp_disabled_servers（显式值, 含 "[]"）→ app_settings 同名 key → [] = 全开
+```
+
+| 优先级 | 来源 | 写入口 | 说明 |
+|--------|------|--------|------|
+| 1 | `project_configs`（项目级 KV，加密存）| `PUT /api/projects/[id]/config/agent_mcp_disabled_servers`，值 = JSON 字符串数组 | 显式 `"[]"` = 本项目**强制全开**（覆盖全局禁用）；空串 = 未配，继续走全局 |
+| 2 | `app_settings`（全局 KV）| `setSetting("agent_mcp_disabled_servers", ...)`（无 UI/API 字段，SQL 或脚本直写）| 全局默认 |
+| 3 | `[]`（空数组）| — | 与上线前行为完全一致 |
+
+值格式：JSON 字符串数组，元素是 **MCP server 名**（如 `["chrome-devtools"]`），不是完整工具名 —— 运行时自动加 `mcp__<server>` 前缀，server 级匹配 = 该 server 全部工具一起裁。
+
+### 脏值与保护
+
+- 非法 JSON / 非字符串数组 → **warn + 回退 `[]`**（全开），与 `max_concurrency` 脏值套路一致 —— 一个坏设置不该把任务搞挂。
+- 🔴 `media` / `review` 是**平台功能 server**（review 状态机依赖 `await_user`/`refine`，media 是图片视频生成），配置里写了也会被**强制过滤 + warn**，不允许裁。
+
+### 解析时机
+
+- **每次 query 现算**（`buildDisallowedTools()`），不缓存 → 改完配置下一次 start/resume 即生效。
+- **对在跑的任务不生效**：`disallowedTools` 与 `allowedTools` 同约束，只在 `query()` 传一次；resume / compact 是新的 query，**同参重传**（三处都已接）。
+- 影响的是 CLI 层（户口 `.claude.json`）+ 平台层（query `mcpServers`）两类 server；平台内嵌的 media/review 见上「保护」。
+
+### 关键代码
+
+| 位置 | 作用 |
+|------|------|
+| `src/lib/db/settings.ts` `resolveAgentMcpDisabledServers()` | 解析链（项目覆盖全局）+ 脏值回退 + 保护过滤 |
+| `src/lib/runtime/active-session.ts` `buildDisallowedTools()` | server 名 → `mcp__<server>` 前缀；start/compact/resume 三处 query 接入 |
+| `src/lib/db/settings.test.ts` | 8 条回归：优先级、显式 `[]` 覆盖、脏值回退、media/review 保护 |
+
+---
+
 ## 4. 配置解析总览图
 
 ```

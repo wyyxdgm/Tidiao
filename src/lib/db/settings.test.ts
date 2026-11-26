@@ -18,6 +18,7 @@ import {
   KEY_GOAL_GRADER_MODEL,
   KEY_GOAL_RESUME_THRESHOLD,
   KEY_MAX_GOAL_ROUNDS,
+  KEY_AGENT_MCP_DISABLED_SERVERS,
   DEFAULT_GOAL_GRADER_MODEL,
   DEFAULT_GOAL_RESUME_THRESHOLD,
   DEFAULT_MAX_GOAL_ROUNDS,
@@ -26,8 +27,10 @@ import {
   getGoalGraderModel,
   getGoalResumeThreshold,
   getMaxGoalRounds,
+  resolveAgentMcpDisabledServers,
   setSetting,
 } from "./settings";
+import { setProjectConfig } from "./project-configs";
 
 let tmpDir: string;
 
@@ -277,5 +280,71 @@ describe("脏值回退 - warn 行为验证 (D18 隐含)", () => {
       .map((c) => c[0] as string)
       .filter((m) => m.includes("[settings]"));
     expect(settingsCalls).toEqual([]);
+  });
+});
+// agent_mcp_disabled_servers 解析单测 (2026-11-20): 项目级覆盖全局 / 脏值回退 /
+//   平台功能 server 保护过滤. resolveAgentMcpDisabledServers 是 query() 时
+//   disallowedTools 的数据源, 裁错 = 工具消失, 所以脏值语义必须钉死.
+describe("resolveAgentMcpDisabledServers", () => {
+  const KEY = KEY_AGENT_MCP_DISABLED_SERVERS;
+  const PROJ = "proj-mcp-test-0001";
+
+  const seedProject = () => {
+    getDb()
+      .prepare("INSERT OR IGNORE INTO projects (id, name) VALUES (?, ?)")
+      .run(PROJ, "mcp-test-project");
+  };
+
+  beforeEach(() => {
+    seedProject();
+  });
+
+  it("全局/项目都没配 → [] (全开, 与上线前行为一致)", () => {
+    expect(resolveAgentMcpDisabledServers(PROJ)).toEqual([]);
+    expect(resolveAgentMcpDisabledServers(null)).toEqual([]);
+  });
+
+  it("只配全局 → 生效", () => {
+    setSetting(KEY, JSON.stringify(["chrome-devtools"]));
+    expect(resolveAgentMcpDisabledServers(null)).toEqual(["chrome-devtools"]);
+    expect(resolveAgentMcpDisabledServers(PROJ)).toEqual(["chrome-devtools"]);
+  });
+
+  it("项目级覆盖全局 (含显式 [] = 本项目强制全开)", () => {
+    setSetting(KEY, JSON.stringify(["chrome-devtools"]));
+    setProjectConfig(PROJ, KEY, JSON.stringify(["foo-server"]), "test");
+    expect(resolveAgentMcpDisabledServers(PROJ)).toEqual(["foo-server"]);
+    setProjectConfig(PROJ, KEY, "[]", "test");
+    expect(resolveAgentMcpDisabledServers(PROJ)).toEqual([]);
+  });
+
+  it("项目 value 空串 = 未配, 回退全局", () => {
+    setSetting(KEY, JSON.stringify(["chrome-devtools"]));
+    setProjectConfig(PROJ, KEY, "  ", "test");
+    expect(resolveAgentMcpDisabledServers(PROJ)).toEqual(["chrome-devtools"]);
+  });
+
+  it.each([
+    ["not-json", "非法 JSON"],
+    ['"just-a-string"', "JSON 但不是数组"],
+    ['["a", 123]', "数组含非字符串"],
+  ])("脏值 %s → [] 回退全开 (不抛错)", (raw) => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSetting(KEY, raw);
+    expect(resolveAgentMcpDisabledServers(null)).toEqual([]);
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes("agent_mcp_disabled_servers"))
+    ).toBe(true);
+    warnSpy.mockRestore();
+  });
+
+  it("平台功能 server (media/review) 强制过滤, 其余生效", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSetting(KEY, JSON.stringify(["chrome-devtools", "media", "review"]));
+    expect(resolveAgentMcpDisabledServers(null)).toEqual(["chrome-devtools"]);
+    expect(
+      warnSpy.mock.calls.some((c) => String(c[0]).includes("平台功能 server"))
+    ).toBe(true);
+    warnSpy.mockRestore();
   });
 });

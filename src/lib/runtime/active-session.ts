@@ -32,6 +32,7 @@ import { checkUserQuotaWithCurrent, recordQuotaExceededRuntime, resolveGitIdenti
 import { checkAdaptiveFrequency } from "./schedule-adaptive-watcher";
 import { ALL_TOOLS, ORCHESTRATOR_HOME, CLAUDE_CONFIG_DIR } from "../constants";
 import { resolveLlmConfig, planVisionSwap, getLlmPrices, type ResolvedLlmConfig } from "../db/llm-configs";
+import { resolveAgentMcpDisabledServers } from "../db/settings";
 import { listAttachmentsByTaskId } from "../db/attachments";
 import { getProjectById } from "../db/projects";
 import { getVersionById } from "../db/versions";
@@ -2212,6 +2213,16 @@ export class ActiveSession {
     return filtered;
   }
 
+  // 功能: 构建 disallowedTools — 把配置指定的 MCP server 工具从模型视野移除
+  //   (SDK 语义 = schema 不注入, 省每任务 token; 典型 chrome-devtools 30 工具 ≈ 8k).
+  //   配置链见 settings.ts resolveAgentMcpDisabledServers (项目级覆盖全局, 默认全开).
+  // 关注点: disallowedTools 与 allowedTools 同约束 — 只在 query() 传一次, resume /
+  //   compact 路径必须同参重传, 否则同会话后续 query 重新注入. server 前缀格式
+  //   `mcp__<server>` 是 CLI 权限规则的 server 级匹配 (整个 server 全部工具生效).
+  private buildDisallowedTools(): string[] {
+    return resolveAgentMcpDisabledServers(this.projectId).map((s) => `mcp__${s}`);
+  }
+
   // Start a new agent session
   async start(task: Task): Promise<void> {
     // Pre-check: user must have a self-configured API Key to run tasks.
@@ -2348,6 +2359,9 @@ export class ActiveSession {
           //   只拦 Bash (matcher=Bash), 其他工具不受影响; deploy-guard /
           //   process-kill 仍走 canUseTool 对 Write/Edit 等生效.
           hooks: { PreToolUse: [{ hooks: [this.createBashRunnerHook()] }] },
+          // 配置化 MCP server 裁剪 (项目级/全局 agent_mcp_disabled_servers) —
+          //   从模型视野移除指定 server 的工具 schema, 省每任务 token.
+          disallowedTools: this.buildDisallowedTools(),
           // PR-3: image_gen / video_gen (capability 语义, 不绑 vendor).
           //   默认走 mmx Provider (registry.get('mmx')); 换 vendor 改 registry + 新
           //   文件, 本行不动. 见 docs/plans/projects/asset-gallery-and-chat-media.md §"解耦设计".
@@ -2662,6 +2676,8 @@ export class ActiveSession {
           canUseTool: this.createCanUseTool(),
           onUserDialog: this.createOnUserDialog(),
           supportedDialogKinds: ["ask_user_question"],
+          // compact 同样受 CLI 层 MCP schema 拖累, 同参重传 disallowedTools.
+          disallowedTools: this.buildDisallowedTools(),
           env: await this.buildEnv(),
         },
       });
@@ -2746,6 +2762,8 @@ export class ActiveSession {
         //   只拦 Bash (matcher=Bash), 其他工具不受影响; deploy-guard /
         //   process-kill 仍走 canUseTool 对 Write/Edit 等生效.
         hooks: { PreToolUse: [{ hooks: [this.createBashRunnerHook()] }] },
+        // 配置化 MCP server 裁剪 — 与 start 同参 (disallowedTools 只在 query 传一次).
+        disallowedTools: this.buildDisallowedTools(),
         mcpServers: {
           media: createMediaServer(this.buildMediaToolsContext()),
           // 🆕 R131 (damo 2026-09-15): review MCP server — refine/await_user/unawait
