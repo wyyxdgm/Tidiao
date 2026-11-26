@@ -45,6 +45,15 @@ export const RECONNECT_DELAY_MAX_MS = 30_000;
 /** @deprecated R256: 20 次上限已移除 (无限重连), 保留导出仅为旧导入兼容. */
 export const MAX_RETRY_COUNT = Infinity;
 
+/** R262 心跳看门狗阈值: 服务端心跳每 25s 一条 data 帧 ({"type":"ping"},
+ *  R262 起从注释行改为 data 行 —— 注释行 EventSource 收不到, 前端无法感知).
+ *  半开连接 (公网隧道/中间层静默掐断, FIN/RST 未达浏览器) 时 onerror 不触发,
+ *  EventSource 全盲挂死 —— 症状「transcript 停更但任务后台还在跑, 刷新才恢复」
+ *  (mac.pulu.plus 实证). 看门狗: 超过 3 个心跳周期 (75s) 没收到任何帧 →
+ *  主动 close + 走现有退避重连. 检测最坏延迟 75s + 15s tick. */
+export const PING_STALE_MS = 75_000;
+const WATCHDOG_TICK_MS = 15_000;
+
 /** SSE 流事件载荷 (JSON), 各消费方自行取所需字段. */
 export type TaskStreamEvent = { type?: string } & Record<string, unknown>;
 type Listener = (e: TaskStreamEvent) => void;
@@ -65,6 +74,10 @@ interface Entry {
   state: TaskStreamConnState;
   /** 页面隐藏挂起态 (R241): 连接已关还名额, 恢复可见时按 count>0 重建. */
   suspended: boolean;
+  /** R262: 最近一次收到任何帧 (含心跳) 的时间戳 — 看门狗判活依据. */
+  lastSeenAt: number;
+  /** R262: 心跳看门狗 interval (entry 级单例). */
+  watchdog: ReturnType<typeof setInterval> | null;
 }
 
 const entries = new Map<string, Entry>();
@@ -81,8 +94,34 @@ function clearReconnectTimer(entry: Entry): void {
   entry.retryTimer = null;
 }
 
+function stopWatchdog(entry: Entry): void {
+  if (entry.watchdog) clearInterval(entry.watchdog);
+  entry.watchdog = null;
+}
+
+// 功能: R262 心跳看门狗 — 每 tick 检查 lastSeenAt, 超过 PING_STALE_MS 没收到
+//       任何帧 (含心跳) 判定半开死连, 主动 close + 走现有退避重连.
+// 关注点: 只在 state === 'connected' 时判 — connecting/closed 由重连机制自己
+//       管, 避免和 scheduleReconnect 打架; 挂起/销毁时随 entry 清理.
+function ensureWatchdog(url: string, entry: Entry): void {
+  if (entry.watchdog) return;
+  entry.watchdog = setInterval(() => {
+    if (entries.get(url) !== entry) return; // 已销毁
+    if (entry.state !== 'connected') return; // 重连机制管辖中
+    if (Date.now() - entry.lastSeenAt <= PING_STALE_MS) return;
+    // 半开盲区: TCP 层没报断, 应用层已死 — 强制重建.
+    entry.reconnecting = true;
+    if (entry.es) {
+      entry.es.close();
+      entry.es = null;
+    }
+    scheduleReconnect(url, entry);
+  }, WATCHDOG_TICK_MS);
+}
+
 function destroyEntry(url: string, entry: Entry): void {
   clearReconnectTimer(entry);
+  stopWatchdog(entry);
   if (entry.es) {
     entry.es.close();
     entry.es = null;
@@ -99,6 +138,8 @@ function openStream(url: string, entry: Entry): void {
   }
   entry.state = 'connecting';
   syncState(url, entry);
+  entry.lastSeenAt = Date.now(); // 看门狗基准: 建连即视为「刚见过」
+  ensureWatchdog(url, entry);
   let es: EventSource;
   try {
     es = new EventSource(url);
@@ -111,6 +152,7 @@ function openStream(url: string, entry: Entry): void {
   entry.es = es;
 
   es.onopen = (): void => {
+    entry.lastSeenAt = Date.now();
     entry.retryCount = 0;
     entry.state = 'connected';
     syncState(url, entry);
@@ -123,8 +165,11 @@ function openStream(url: string, entry: Entry): void {
   };
 
   es.onmessage = (ev: MessageEvent<string>): void => {
+    entry.lastSeenAt = Date.now();
     try {
       const event = JSON.parse(ev.data) as TaskStreamEvent;
+      // R262: 心跳帧只刷活信号, 不广播给消费方 (消费方对 ping 无感).
+      if (event && event.type === 'ping') return;
       entry.listeners.forEach((cb) => cb(event));
     } catch {
       // 解析失败静默, 不阻断整条流.
@@ -196,6 +241,7 @@ export function __setPageHidden(hidden: boolean): void {
     if (hidden) {
       entry.suspended = true;
       clearReconnectTimer(entry);
+      stopWatchdog(entry); // R262: 挂起不判活 (连接已关, 看门狗会误杀重建)
       if (entry.es) {
         entry.es.close();
         entry.es = null;
@@ -252,7 +298,7 @@ export function createTaskStreamSubscription(
     detach();
     let entry = entries.get(url);
     if (!entry) {
-      entry = { es: null, count: 0, listeners: new Set(), reconnectListeners: new Set(), reconnecting: false, retryTimer: null, retryCount: 0, state: 'idle', suspended: pageHidden };
+      entry = { es: null, count: 0, listeners: new Set(), reconnectListeners: new Set(), reconnecting: false, retryTimer: null, retryCount: 0, state: 'idle', suspended: pageHidden, lastSeenAt: 0, watchdog: null };
       entries.set(url, entry);
     }
     entry.listeners.add(onEvent);

@@ -527,6 +527,20 @@ function closeLogDialog(): void {
 // SSE 订阅 — logDialogRun 变化时启动/停止 EventSource
 // R228: 弹窗的 run 日志流也是 HTTP/1.1 长连接, keep-alive 切走时关闭、切回
 // 时若弹窗还开着且未完成则重开 (否则后台 tab 占住并发名额饿死其他请求).
+// R262 心跳看门狗: 服务端心跳 25s 一条 data 帧 {"type":"ping"}; 半开连接
+// (FIN/RST 未达浏览器) 时 onerror 不触发、原生自动重连全盲 → run log 弹窗
+// 静默停更. 超 75s 没收到任何帧 → 主动 close + 重开同一流.
+const RUN_LOG_PING_STALE_MS = 75_000;
+let runLogLastSeen = 0;
+let runLogWatchdog: ReturnType<typeof setInterval> | null = null;
+
+function stopRunLogWatchdog(): void {
+  if (runLogWatchdog) {
+    clearInterval(runLogWatchdog);
+    runLogWatchdog = null;
+  }
+}
+
 function openRunLogStream(run: ScheduleRun): void {
   if (esRef.value) {
     esRef.value.close();
@@ -539,14 +553,30 @@ function openRunLogStream(run: ScheduleRun): void {
   const url = `/api/schedules/runs/${run.id}/stream`;
   const es = new EventSource(url, { withCredentials: true });
   esRef.value = es;
+  runLogLastSeen = Date.now();
+  stopRunLogWatchdog();
+  runLogWatchdog = setInterval(() => {
+    if (esRef.value !== es) {
+      stopRunLogWatchdog();
+      return;
+    }
+    if (Date.now() - runLogLastSeen <= RUN_LOG_PING_STALE_MS) return;
+    es.close();
+    esRef.value = null;
+    stopRunLogWatchdog();
+    openRunLogStream(run); // 重建 (重置 liveStdout 等由下一次首帧回填)
+  }, 15_000);
   es.onmessage = (ev: MessageEvent<string>) => {
+    runLogLastSeen = Date.now();
     try {
       const payload = JSON.parse(ev.data) as {
+        type?: string;
         stdout?: string;
         stderr?: string;
         completed?: boolean;
         exitCode?: number | null;
       };
+      if (payload.type === 'ping') return; // R262 心跳帧: 只刷活信号
       if (typeof payload.stdout === 'string') liveStdout.value = payload.stdout;
       if (typeof payload.stderr === 'string') liveStderr.value = payload.stderr;
       if (typeof payload.completed === 'boolean') liveCompleted.value = payload.completed;
@@ -554,6 +584,7 @@ function openRunLogStream(run: ScheduleRun): void {
       if (payload.completed) {
         es.close();
         esRef.value = null;
+        stopRunLogWatchdog();
       }
     } catch {
       // 单帧解析失败, 继续等下一帧
@@ -565,6 +596,7 @@ function openRunLogStream(run: ScheduleRun): void {
 let runStreamWasDeactivated = false;
 onDeactivated(() => {
   runStreamWasDeactivated = true;
+  stopRunLogWatchdog();
   if (esRef.value) {
     esRef.value.close();
     esRef.value = null;

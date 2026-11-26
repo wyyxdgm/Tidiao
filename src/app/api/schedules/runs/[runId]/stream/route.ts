@@ -171,8 +171,11 @@ export async function GET(
 
       // 心跳 (与 tasks/[id]/stream 同模式):浏览器关标签时 TCP FIN 可能不及时传到 Node,
       //   abort 不触发,靠心跳写入失败兜底清理。
+      //   🔴 R262: 注释行 ": ping" 改 data 行 {"type":"ping"} —— SSE 注释行不派发
+      //   任何事件, 前端收不到 = 无法做心跳超时检测 (半开连接全盲挂死). 见
+      //   tasks/[id]/stream/route.ts 同款修复注释.
       heartbeat = setInterval(() => {
-        send(": ping\n\n");
+        send(`data: ${JSON.stringify({ type: "ping" })}\n\n`);
       }, 25000);
 
       request.signal.addEventListener("abort", cleanup);

@@ -54,11 +54,14 @@ export async function GET(request: NextRequest) {
         send(`data: ${JSON.stringify(event)}\n\n`);
       });
 
-      // 心跳: 每 25s 发 SSE 注释行(: 开头, 浏览器忽略), 保活连接 + 检测静默断开.
+      // 心跳: 每 25s 发一条 data 帧 {"type":"ping"}, 保活连接 + 供前端看门狗检测静默断开.
       // WSL portproxy 下浏览器关标签时 TCP FIN 可能不及时传到 Node, abort 不触发,
       // 靠心跳写入失败兜底清理, 避免订阅泄漏.
+      // 🔴 R262: 不能用 ": ping" 注释行 —— SSE 规范规定注释行不派发任何事件,
+      //   浏览器 EventSource 收不到 = 前端无法做心跳超时检测 (与 tasks/[id]/stream
+      //   同款修复, 详见该文件注释).
       heartbeat = setInterval(() => {
-        send(": ping\n\n");
+        send(`data: ${JSON.stringify({ type: "ping" })}\n\n`);
       }, 25000);
 
       // Clean up on client disconnect

@@ -74,7 +74,19 @@ interface Entry {
   /** 断线待重连标记: onerror 置位 (含挂起恢复重建), onopen 且已置位 = 真重连,
    *  通知全部 reconnectListeners 后清位. 首次建连不置位 → 不触发回调. */
   reconnecting: boolean;
+  /** R262: 最近一次收到任何帧 (含心跳) 的时间戳 — 看门狗判活依据. */
+  lastSeenAt: number;
+  /** R262: 心跳看门狗 interval (entry 级单例). */
+  watchdog: ReturnType<typeof setInterval> | null;
 }
+
+/** R262 心跳看门狗阈值 (与 useTaskStream 同款): 服务端 /api/events 心跳每 25s
+ *  一条 data 帧 (R262 起从注释行改 data 行). 半开连接时 onerror 不触发, 本
+ *  composable 的重连靠浏览器原生自动重连 (onerror 驱动) = 半开全盲挂死, 侧栏
+ *  徽章/看板静默停更. 看门狗: 超 75s 没收到任何帧 → close + 手动重建 (置
+ *  reconnecting, 重建连上广播订阅方强刷断线窗口). */
+export const PING_STALE_MS = 75_000;
+const WATCHDOG_TICK_MS = 15_000;
 
 /** 订阅 url: 静态串, 或响应式 (Ref / getter). 响应式 url 变化时自动迁移订阅. */
 export type EventSourceUrlInput = string | Ref<string> | (() => string);
@@ -86,7 +98,10 @@ let pageHidden = false;
 
 /** 清空模块级单例表 (测试专用, 生产勿调 —— 会硬关所有在用连接). */
 export function __resetUseTaskEventSource(): void {
-  streams.forEach((entry) => entry.es?.close());
+  streams.forEach((entry) => {
+    if (entry.watchdog) clearInterval(entry.watchdog);
+    entry.es?.close();
+  });
   streams.clear();
   pageHidden = false;
 }
@@ -105,16 +120,34 @@ export interface EventSourceSubscription {
 // R245 重连探测: EventSource 断线后浏览器自动用同一实例重连并重触发 onopen,
 //   没有原生「重连成功」事件 — 用 reconnecting 标记区分「首次 onopen」与
 //   「error 后 onopen」, 只对后者广播 reconnectListeners (订阅方强刷数据).
+// R262 看门狗: 半开连接 (FIN/RST 未达浏览器) 时 onerror 永不触发, 原生重连
+//   机制全盲 — 看 watchdog: 超 PING_STALE_MS 没收到任何帧 → 主动 close +
+//   重建 (置 reconnecting, 连上后广播强刷). 挂起时不判活 (watchdog 随挂起清).
 function openEntry(url: string, entry: Entry): void {
   const es = new EventSource(url);
+  entry.lastSeenAt = Date.now();
+  if (!entry.watchdog) {
+    entry.watchdog = setInterval(() => {
+      if (streams.get(url) !== entry) return; // 已销毁
+      if (entry.suspended || !entry.es) return; // 挂起/连接已关, 不判活
+      if (Date.now() - entry.lastSeenAt <= PING_STALE_MS) return;
+      entry.reconnecting = true;
+      entry.es.close();
+      openEntry(url, entry); // 手动重建 (watchdog interval 保留复用)
+    }, WATCHDOG_TICK_MS);
+  }
   es.onopen = () => {
+    entry.lastSeenAt = Date.now();
     if (!entry.reconnecting) return; // 首次建连, 不算重连
     entry.reconnecting = false;
     entry.reconnectListeners.forEach((cb) => cb());
   };
   es.onmessage = (e) => {
+    entry.lastSeenAt = Date.now();
     try {
       const event = JSON.parse(e.data) as GlobalEvent;
+      // R262: 心跳帧只刷活信号, 不广播给消费方 (消费方对 ping 无感).
+      if (event && event.type === 'ping') return;
       entry.listeners.forEach((cb) => cb(event));
     } catch {
       // 解析失败静默, 不阻断整条流.
@@ -128,6 +161,7 @@ function openEntry(url: string, entry: Entry): void {
       .then((r) => {
         if (r.status === 401) {
           es.close();
+          if (entry.watchdog) clearInterval(entry.watchdog);
           streams.delete(url);
         }
       })
@@ -165,7 +199,7 @@ export function createEventSourceSubscription(
     detach();
     let entry = streams.get(url);
     if (!entry) {
-      entry = { url, es: null, count: 0, listeners: new Set(), reconnectListeners: new Set(), suspended: pageHidden, reconnecting: false };
+      entry = { url, es: null, count: 0, listeners: new Set(), reconnectListeners: new Set(), suspended: pageHidden, reconnecting: false, lastSeenAt: 0, watchdog: null };
       streams.set(url, entry);
     }
     entry.listeners.add(listener);
@@ -191,6 +225,7 @@ export function createEventSourceSubscription(
     if (onReconnect) ent.reconnectListeners.delete(onReconnect);
     ent.count--;
     if (ent.count <= 0) {
+      if (ent.watchdog) clearInterval(ent.watchdog);
       ent.es?.close();
       streams.delete(url);
     }
@@ -212,6 +247,8 @@ export function __setPageHidden(hidden: boolean): void {
     if (entry.count <= 0) return;
     if (hidden) {
       entry.suspended = true;
+      if (entry.watchdog) clearInterval(entry.watchdog); // R262: 挂起不判活
+      entry.watchdog = null;
       entry.es?.close();
       entry.es = null;
     } else if (entry.suspended) {

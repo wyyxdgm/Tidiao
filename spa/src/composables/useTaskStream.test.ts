@@ -308,3 +308,74 @@ describe('useTaskStream 重连', () => {
     expect(FakeEventSource.instances[0].closed).toBe(false);
   });
 });
+
+describe('R262 心跳看门狗', () => {
+  it('ping 帧只刷活信号, 不广播给消费方', () => {
+    const got: string[] = [];
+    const sub = createTaskStreamSubscription('/api/tasks/t1/stream', (e) => got.push(String(e.type)));
+    sub.attach();
+    const es = FakeEventSource.instances[0];
+    es.onopen!();
+    es.onmessage!({ data: JSON.stringify({ type: 'ping' }) });
+    expect(got).toEqual([]); // ping 不进 listeners
+    es.onmessage!({ data: JSON.stringify({ type: 'status_change', to: 'running' }) });
+    expect(got).toEqual(['status_change']);
+  });
+
+  it('半开静默 >75s → 看门狗强制重建 (onerror 不触发的盲区)', async () => {
+    const sub = createTaskStreamSubscription('/api/tasks/t1/stream', () => {});
+    const { state } = taskStreamState('/api/tasks/t1/stream');
+    sub.attach();
+    const es1 = FakeEventSource.instances[0];
+    es1.onopen!();
+    expect(state.value).toBe('connected');
+
+    // 半开: 服务端心跳停了, 浏览器也没收到 FIN/RST (onerror 不触发)
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(es1.closed).toBe(true); // 看门狗杀掉死连
+    expect(state.value).toBe('connecting');
+
+    await vi.advanceTimersByTimeAsync(RECONNECT_DELAY_MS);
+    expect(FakeEventSource.instances).toHaveLength(2); // 退避后重建
+  });
+
+  it('心跳正常到达 → 不误杀', async () => {
+    const sub = createTaskStreamSubscription('/api/tasks/t1/stream', () => {});
+    sub.attach();
+    const es = FakeEventSource.instances[0];
+    es.onopen!();
+    // 服务端每 25s 一条心跳, 持续 5 分钟
+    for (let i = 0; i < 12; i++) {
+      await vi.advanceTimersByTimeAsync(25_000);
+      es.onmessage!({ data: JSON.stringify({ type: 'ping' }) });
+    }
+    expect(es.closed).toBe(false);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it('页面隐藏挂起 → 看门狗停 (不误杀); 恢复可见重建', async () => {
+    const sub = createTaskStreamSubscription('/api/tasks/t1/stream', () => {});
+    sub.attach();
+    FakeEventSource.instances[0].onopen!();
+    __setPageHidden(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeEventSource.instances).toHaveLength(1); // 挂起期看门狗不杀
+
+    __setPageHidden(false);
+    expect(FakeEventSource.instances).toHaveLength(2); // 恢复重建
+  });
+
+  it('重连进行中 (connecting) 看门狗不抢跑', async () => {
+    const sub = createTaskStreamSubscription('/api/tasks/t1/stream', () => {});
+    const { state } = taskStreamState('/api/tasks/t1/stream');
+    sub.attach();
+    const es1 = FakeEventSource.instances[0];
+    es1.onopen!();
+    // 立刻断开 → 排 3s 重连; 重连等待期看门狗不干扰 (state!=='connected' guard)
+    es1.readyState = FakeEventSource.CONNECTING;
+    es1.onerror!();
+    await vi.advanceTimersByTimeAsync(RECONNECT_DELAY_MS - 100);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(state.value).toBe('connecting');
+  });
+});

@@ -277,3 +277,66 @@ describe('R245 重连回调 (onReconnect)', () => {
     expect(onReconnect).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('R262 心跳看门狗', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('ping 帧只刷活信号, 不广播给消费方', () => {
+    const got: string[] = [];
+    const a = createEventSourceSubscription('/api/events', (e) => got.push(String(e.type)));
+    a.attach();
+    const es = MockEventSource.instances[0];
+    es.onopen?.();
+    es.onmessage?.({ data: JSON.stringify({ type: 'ping' }) });
+    expect(got).toEqual([]); // ping 不进 listeners
+    es.onmessage?.({ data: JSON.stringify({ type: 'status_change', to: 'running' }) });
+    expect(got).toEqual(['status_change']);
+  });
+
+  it('半开静默 >75s → 看门狗 close + 手动重建, 重建视同重连广播', async () => {
+    const onReconnect = vi.fn();
+    const a = createEventSourceSubscription('/api/events', () => {}, onReconnect);
+    a.attach();
+    const es1 = MockEventSource.instances[0];
+    es1.onopen?.(); // 首次建连, 不广播
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    // 半开: 心跳停了, onerror 不触发 (原生自动重连全盲)
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(es1.closed).toBe(true); // 看门狗杀掉死连
+    expect(MockEventSource.instances).toHaveLength(2); // 手动重建
+
+    MockEventSource.instances[1].onopen?.();
+    expect(onReconnect).toHaveBeenCalledTimes(1); // 重建视同重连, 广播强刷
+  });
+
+  it('心跳正常到达 → 不误杀', async () => {
+    const a = createEventSourceSubscription('/api/events', () => {});
+    a.attach();
+    const es = MockEventSource.instances[0];
+    es.onopen?.();
+    for (let i = 0; i < 12; i++) {
+      await vi.advanceTimersByTimeAsync(25_000);
+      es.onmessage?.({ data: JSON.stringify({ type: 'ping' }) });
+    }
+    expect(es.closed).toBe(false);
+    expect(MockEventSource.instances).toHaveLength(1);
+  });
+
+  it('页面隐藏挂起 → 看门狗停 (不误杀); 恢复可见重建', async () => {
+    const a = createEventSourceSubscription('/api/events', () => {});
+    a.attach();
+    MockEventSource.instances[0].onopen?.();
+    __setPageHidden(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(MockEventSource.instances).toHaveLength(1); // 挂起期看门狗不杀
+
+    __setPageHidden(false);
+    expect(MockEventSource.instances).toHaveLength(2); // 恢复重建
+  });
+});
