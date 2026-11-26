@@ -323,14 +323,19 @@ interface TranscriptItem {
 /* ------------------------------------------------------------------ */
 
 /** UUID v7 时间戳提取 (与 master task-detail-client.tsx 同款算法).
-    SDK 消息的 uuid 是 v7, 前 48 位 = unix ms, 没有 timestamp 字段时
-    用它兜底显示时间. */
+    SDK 消息的 uuid 是 v7 时, 前 48 位 = unix ms, 没有 timestamp 字段时
+    用它兜底显示时间.
+    关注点 (2026-11-22 cd5ea2d0 task): 非 Anthropic 模型 (MiniMax-M3 走 Ark)
+    的 SDK 消息 uuid 是 v4 (随机), 反算前 48 hex = ≈2.1e14 的假巨值, 旧下限
+    1e12 挡不住 → 实时 SSE 消息显示成远未来时间 + 附件二分插错位. 加版本
+    nibble (第 13 hex = '7') 校验: 非 v7 一律返回 undefined, 调用方走
+    Date.now() / 显式 timestamp 兜底. */
 function uuidToTimestamp(uuid: string | undefined): number | undefined {
   if (!uuid) return undefined;
   const clean = uuid.replace(/-/g, '');
   const msHex = clean.slice(0, 12);
   const ms = parseInt(msHex, 16);
-  if (Number.isNaN(ms) || ms < 1_000_000_000_000) return undefined;
+  if (Number.isNaN(ms) || ms < 1_000_000_000_000 || clean[12] !== '7') return undefined;
   return ms;
 }
 

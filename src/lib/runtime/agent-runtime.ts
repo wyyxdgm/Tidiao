@@ -2357,10 +2357,10 @@ export class AgentRuntime {
           });
           if (missing.length === 0) return messages;
           // Timestamp for ordering: event-sourced messages use their DB
-          // created_at (uuid is `event-${id}`); SDK messages use the UUID v7
-          // prefix (first 48 bits = unix_ms). Binary-insert each missing
-          // message after existing equal-timestamp entries so SDK order is
-          // preserved within a tie.
+          // created_at (uuid is `event-${id}`); SDK messages prefer the
+          // explicit ISO `timestamp` field, falling back to the UUID v7
+          // prefix. Binary-insert each missing message after existing
+          // equal-timestamp entries so SDK order is preserved within a tie.
           const eventTs = new Map<string, number>();
           for (const e of events) {
             const ms = parseDbTime(e.created_at)?.getTime();
@@ -2372,14 +2372,23 @@ export class AgentRuntime {
             // 一致. 旧实现 `?? 0` 会让这些事件插到 SDK 消息最前, 表现如
             // `[subtask-notify]` 跑到前面 (bug fix).
             if (u.startsWith("event-")) return eventTs.get(u) ?? Number.MAX_SAFE_INTEGER;
-            // Prompt 重投修正: 命中 prompt 的 SDK 消息用 tasks.created_at
-            //   (上面写进 (m).timestamp 的同一个值, 排序与前端显示同源).
-            if (promptTsOverridden && typeof (m as any).timestamp === "string") {
-              const t = new Date((m as any).timestamp).getTime();
-              if (!Number.isNaN(t)) return t;
-            }
-            const ms = parseInt(u.replace(/-/g, "").slice(0, 12), 16);
-            return !isNaN(ms) && ms > 1_000_000_000_000
+            // 显式 timestamp 优先 (2026-11-22 cd5ea2d0 task 实证): 非 Anthropic
+            //   模型 (MiniMax-M3 等走 Ark) 的 SDK JSONL 条目 uuid 是 v4 (随机),
+            //   但带 ISO `timestamp` 字段. v4 uuid 反算前 48 hex 会得到 ≈2.1e14
+            //   的假巨值 (> 1e12 旧下限挡不住) → 二分插入把所有 DB 事件排到
+            //   SDK 消息最前, 刷新后用户 follow-up 全部跑到首条 prompt 上面.
+            //   timestamp 解析优先 + uuid 只认 v7 (版本 nibble = '7') 双保险.
+            const explicit = typeof (m as any).timestamp === "number"
+              ? (m as any).timestamp
+              : typeof (m as any).timestamp === "string"
+                ? new Date((m as any).timestamp).getTime()
+                : NaN;
+            if (!Number.isNaN(explicit)) return explicit;
+            const clean = u.replace(/-/g, "");
+            const ms = parseInt(clean.slice(0, 12), 16);
+            // 只有 uuid v7 (版本 nibble = clean[12], dashed 形态第 3 组首字符)
+            //   的前 48 位才是 unix ms; 其它版本反算无意义, 排末尾兜底.
+            return !isNaN(ms) && ms > 1_000_000_000_000 && clean[12] === "7"
               ? ms
               : Number.MAX_SAFE_INTEGER;
           };

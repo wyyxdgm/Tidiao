@@ -323,3 +323,80 @@ describe("getSessionHistory: prompt 重投时间修正 (2026-10-07 taoke task)",
     expect((history[1] as any).timestamp).toBeUndefined();
   });
 });
+describe("getSessionHistory: v4 uuid + 显式 timestamp 排序 (2026-11-22 cd5ea2d0 task)", () => {
+  // 场景: 非 Anthropic 模型 (MiniMax-M3 走 Ark) 的 SDK JSONL 条目 uuid 是
+  //   v4 (随机), 但带 ISO `timestamp` 字段. 修复前 tsOf 对 v4 uuid 反算前
+  //   48 hex → ≈2.1e14 假巨值 (> 1e12 旧下限挡不住) → 二分插入把所有 DB
+  //   事件排到 SDK 消息最前 → 刷新后用户 follow-up 全部跑到首条 prompt 上面.
+  //   (真实 case: 17 条 follow-up 08:13-08:36 全排在 08:09 首条 prompt 之前.)
+  function setEventCreatedAt(taskId: string, ms: number): void {
+    getDb()
+      .prepare(`UPDATE events SET created_at = ? WHERE task_id = ? AND id = (SELECT MAX(id) FROM events)`)
+      .run(new Date(ms).toISOString().replace("T", " ").slice(0, 19), taskId);
+  }
+
+  it("v4 uuid 走显式 timestamp 排序, DB follow-up 插到正确位置而非最前", async () => {
+    const taskId = makeTask("sess-v4-uuid");
+    const t0 = Date.now() - 600_000; // 10 min 前: SDK 首轮
+
+    // SDK 消息: v4 uuid (uuidv4) + ISO timestamp — 生产 Ark 会话的真实形态.
+    getSessionMessagesMock.mockResolvedValueOnce([
+      {
+        type: "user",
+        uuid: uuidv4(),
+        timestamp: new Date(t0).toISOString(),
+        session_id: "sess-v4-uuid",
+        message: { role: "user", content: "初始 prompt" },
+        parent_tool_use_id: null,
+        parent_agent_id: null,
+      },
+      {
+        type: "assistant",
+        uuid: uuidv4(),
+        timestamp: new Date(t0 + 1_000).toISOString(),
+        session_id: "sess-v4-uuid",
+        message: { role: "assistant", content: "先回一句" },
+        parent_tool_use_id: null,
+        parent_agent_id: null,
+      },
+      {
+        type: "assistant",
+        uuid: uuidv4(),
+        timestamp: new Date(t0 + 5_000).toISOString(),
+        session_id: "sess-v4-uuid",
+        message: { role: "assistant", content: "继续干活" },
+        parent_tool_use_id: null,
+        parent_agent_id: null,
+      },
+    ]);
+
+    // 两条 follow-up 走 DB event (turn 进行中, 未落 JSONL): T0+2s / T0+60s.
+    const followUps: Array<[string, number]> = [
+      ["中途追问", t0 + 2_000],
+      ["晚到补充", t0 + 60_000],
+    ];
+    for (const [text, ts] of followUps) {
+      insertEvent({
+        task_id: taskId,
+        session_id: "sess-v4-uuid",
+        type: "message",
+        data: JSON.stringify({ role: "user", text, timestamp: ts }),
+      });
+      setEventCreatedAt(taskId, ts);
+    }
+
+    const history = await runtime.getSessionHistory(taskId);
+
+    // 修复前: tsOf(v4 uuid) = 2.1e14 > 一切 → 两条 follow-up 都插到 index 0,
+    //   [中途追问, 晚到补充, prompt, 先回一句, 继续干活].
+    // 修复后: 按 timestamp 排 → [prompt, 先回一句, 中途追问(T0+2s), 继续干活, 晚到补充(T0+60s)].
+    const contents = history.map((m: any) => m.message?.content);
+    expect(contents).toEqual([
+      "初始 prompt",
+      "先回一句",
+      "中途追问",
+      "继续干活",
+      "晚到补充",
+    ]);
+  });
+});
