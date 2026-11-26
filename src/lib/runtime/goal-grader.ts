@@ -127,6 +127,21 @@ ${evidenceSection}
 //   overall 作 fallback。
 const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"(?:verdict|overall)"[\s\S]*?\}/;
 
+// 🆕 2026-11-08 (task 6bb401b9 实证): grader 抛 grader_sdk_failed 时重试一次.
+//   runSingleTurnLlm 以 maxTurns=1 调 SDK, anthropic 兼容端点 (GLM/DeepSeek 系)
+//   部分响应形态下 SDK 计满 1 turn 无 success result → subtype=error_max_turns
+//   → 返 null. 生产实证 task 6bb401b9 连续 9+ 轮全 grader_error: grader_sdk_failed
+//   → active-session 兜底 not_yet_met 续跑 → 烧钱死循环. 同 prompt 重试第二次
+//   常能拿到 success (模型行为不稳定, 不是确定性故障). 只重试 1 次, 不递归 —
+//   撞 429 / 鉴权失败时重试 = 加剧配额压力 (llm-summarize 注释同款原则).
+const GRADER_SDK_ATTEMPTS = 2;
+
+// 🆕 2026-11-08: JSON 截断兜底. 生产实证: 模型输出 `verdict: "met"` 但 JSON
+//   在 reason 中途被截断 (position 508 解析失败) → 旧逻辑直接 throw
+//   grader_json_parse_failed → caller 当 not_yet_met 续跑 → 假阴性死循环.
+//   regex 直接从 raw 里抓 verdict/overall 字段的字面值, 不依赖完整 JSON.
+const SALVAGE_VERDICT_RE = /"(?:verdict|overall)"\s*:\s*"(met|not_yet_met|impossible)"/;
+
 // reason 上限 80 字 (§9.1 系统 prompt 字面: "<一句中文解释, ≤80 字>").
 const MAX_REASON_CHARS = 80;
 
@@ -230,17 +245,43 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
   const model = getGoalGraderModel();
 
   const startMs = Date.now();
-  const raw = await runSingleTurnLlm(SYSTEM_PROMPT, userPrompt, model, envOverrides);
+  // 🆕 2026-11-08: SDK 失败重试一次 (error_max_turns 死循环修复, 见
+  //   GRADER_SDK_ATTEMPTS 注释). 只对 null (SDK 层失败) 重试; 成功路径不重跑.
+  let raw: string | null = null;
+  for (let attempt = 1; attempt <= GRADER_SDK_ATTEMPTS; attempt++) {
+    raw = await runSingleTurnLlm(SYSTEM_PROMPT, userPrompt, model, envOverrides);
+    if (raw !== null) break;
+    if (attempt < GRADER_SDK_ATTEMPTS) {
+      console.warn(
+        `[goal-grader] task=${input.taskId} runSingleTurnLlm attempt ${attempt}/${GRADER_SDK_ATTEMPTS} failed, retrying`,
+      );
+    }
+  }
   const durationMs = Date.now() - startMs;
 
   if (raw === null) {
-    // SDK 失败 → 抛给 caller. caller (阶段 3 active-session) catch 后视为 not_yet_met.
+    // SDK 失败 (含重试后仍失败) → 抛给 caller. caller (阶段 3 active-session) catch 后视为 not_yet_met.
     throw new Error("grader_sdk_failed");
   }
 
   // regex 兜底解析. 命中后用 JSON.parse 再做严格校验.
   const match = raw.match(VERDICT_REASON_JSON_RE);
   if (!match) {
+    // 🆕 2026-11-08: regex 不命中也可能含完整 verdict 字面值 (模型输出形态怪异),
+    //   先试 salvage 再抛.
+    const salvaged = raw.match(SALVAGE_VERDICT_RE);
+    if (salvaged) {
+      console.warn(
+        `[goal-grader] task=${input.taskId} JSON regex miss but verdict salvaged: ${salvaged[1]}`,
+      );
+      return {
+        verdict: salvaged[1] as GoalVerdict,
+        reason: "(salvaged verdict from malformed JSON)",
+        model,
+        durationMs,
+        costUsd: 0,
+      };
+    }
     throw new Error(`grader_json_parse_failed: ${raw.slice(0, 200)}`);
   }
 
@@ -248,6 +289,22 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
   try {
     parsed = JSON.parse(match[0]);
   } catch (err) {
+    // 🆕 2026-11-08: JSON 截断兜底 — 抓到 {…} 但 JSON.parse 失败 (reason 字段
+    //   中途截断等) 时, regex 抓 verdict 字面值降级采纳, 不让一次截断把 task
+    //   推进续跑死循环 (生产实证 6bb401b9: verdict=met 输出被截断 → 假阴性).
+    const salvaged = raw.match(SALVAGE_VERDICT_RE);
+    if (salvaged) {
+      console.warn(
+        `[goal-grader] task=${input.taskId} JSON parse failed (${(err as Error).message}) but verdict salvaged: ${salvaged[1]}`,
+      );
+      return {
+        verdict: salvaged[1] as GoalVerdict,
+        reason: "(salvaged verdict from truncated JSON)",
+        model,
+        durationMs,
+        costUsd: 0,
+      };
+    }
     throw new Error(
       `grader_json_parse_failed: ${(err as Error).message} (raw=${raw.slice(0, 200)})`,
     );

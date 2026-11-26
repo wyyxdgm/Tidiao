@@ -269,9 +269,15 @@ describe("R113 parseGitCommitAttrs", () => {
 
 const gradeGoalMock = vi.hoisted(() => vi.fn());
 const continueGoalLoopMock = vi.hoisted(() => vi.fn());
+const sendNotifyToUserMock = vi.hoisted(() => vi.fn());
 
 vi.mock("./goal-grader", () => ({
   gradeGoal: gradeGoalMock,
+}));
+
+// 🆕 2026-11-08: grader 连续抛错升级告警走 sendNotifyToUser, mock 掉防真发邮件.
+vi.mock("../notify/mailer", () => ({
+  sendNotifyToUser: sendNotifyToUserMock,
 }));
 
 // 阶段 4: 替换 continueGoalStub → 调真 continueGoalLoop. mock 这个出口测
@@ -586,6 +592,74 @@ describe("ActiveSession 阶段 4: runGoalGate 漏洞 #4 cost 归因 (D21)", () =
     expect(session.costUsd).toBe(before);
     // @ts-expect-error private
     expect(session.lastGoalGraderReason).toMatch(/^grader_error: /);
+  });
+});
+
+// 🆕 2026-11-08 (task 6bb401b9 实证): grader 连续抛错升级告警.
+//   生产实证: glm 系 error_max_turns → grader_sdk_failed 连续 9+ 轮全 grader_error,
+//   active-session 兜底 not_yet_met 静默续跑到 max_goal_rounds (烧钱死循环).
+//   修复: 连续 GOAL_GRADER_ERROR_NOTIFY_THRESHOLD(3) 轮抛错 → sendNotifyToUser
+//   告警一次 + logEvent warning; grader 成功 → 计数归零.
+describe("ActiveSession 2026-11-08: grader 连续抛错升级告警", () => {
+  beforeEach(() => {
+    gradeGoalMock.mockReset();
+    continueGoalLoopMock.mockReset();
+    sendNotifyToUserMock.mockReset();
+    sendNotifyToUserMock.mockResolvedValue({ sent: false, reason: "no recipient configured" });
+  });
+
+  async function gateWithError(session: ActiveSession, msg: string) {
+    gradeGoalMock.mockRejectedValueOnce(new Error(msg));
+    // @ts-expect-error private
+    return await session.runGoalGate();
+  }
+
+  it("连续 2 轮抛错 → 不告警 (未到阈值)", async () => {
+    const task = makeTaskWithPrompt("改 README\n<goal>README 第一个词是 bar</goal>");
+    const session = new ActiveSession(getTaskById(task.id)!);
+    await gateWithError(session, "grader_sdk_failed: round1");
+    await gateWithError(session, "grader_sdk_failed: round2");
+    expect(sendNotifyToUserMock).not.toHaveBeenCalled();
+  });
+
+  it("连续 3 轮抛错 → 告警恰好一次 + logEvent warning", async () => {
+    const task = makeTaskWithPrompt("改 README\n<goal>README 第一个词是 bar</goal>");
+    const session = new ActiveSession(getTaskById(task.id)!);
+    await gateWithError(session, "grader_sdk_failed: r1");
+    await gateWithError(session, "grader_sdk_failed: r2");
+    await gateWithError(session, "grader_sdk_failed: r3");
+    expect(sendNotifyToUserMock).toHaveBeenCalledTimes(1);
+    expect(sendNotifyToUserMock.mock.calls[0]![0]).toBe(userId);
+    expect(String(sendNotifyToUserMock.mock.calls[0]![1].text)).toContain("grader_sdk_failed: r3");
+    // logEvent warning 留痕 (进 events 表)
+    const rows = getDb()
+      .prepare(`SELECT data FROM events WHERE task_id = ? AND type = 'warning'`)
+      .all(task.id) as Array<{ data: string }>;
+    const escalated = rows.map((r) => JSON.parse(r.data)).find((p) => p.kind === "goal_grader_errors_escalated");
+    expect(escalated).toBeTruthy();
+    expect(escalated!.consecutive_errors).toBe(3);
+  });
+
+  it("第 4+ 轮继续抛错 → 不重复轰炸 (仍只 1 次告警)", async () => {
+    const task = makeTaskWithPrompt("改 README\n<goal>README 第一个词是 bar</goal>");
+    const session = new ActiveSession(getTaskById(task.id)!);
+    for (let i = 1; i <= 5; i++) {
+      await gateWithError(session, `grader_sdk_failed: r${i}`);
+    }
+    expect(sendNotifyToUserMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("grader 成功 → 计数归零, 后续 2 轮抛错不告警 (重新计数)", async () => {
+    const task = makeTaskWithPrompt("改 README\n<goal>README 第一个词是 bar</goal>");
+    const session = new ActiveSession(getTaskById(task.id)!);
+    await gateWithError(session, "grader_sdk_failed: r1");
+    await gateWithError(session, "grader_sdk_failed: r2");
+    gradeGoalMock.mockResolvedValueOnce({ verdict: "not_yet_met", reason: "正常评判" });
+    gradeGoalMock.mockRejectedValueOnce(new Error("grader_sdk_failed: after-reset-1"));
+    // @ts-expect-error private
+    await session.runGoalGate(); // 成功 → 归零
+    await gateWithError(session, "grader_sdk_failed: after-reset-2");
+    expect(sendNotifyToUserMock).not.toHaveBeenCalled();
   });
 });
 

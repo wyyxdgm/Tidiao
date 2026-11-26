@@ -46,6 +46,8 @@ import type { AssetDescriptor } from "./providers/base";
 import { getRuntime } from "./agent-runtime";
 import { gradeGoal, type GoalVerdict, type GoalGradeResult } from "./goal-grader";
 import { summarizeTranscriptForGrader } from "./llm-summarize";
+import { getGoalGraderModel } from "../db/settings";
+import { sendNotifyToUser } from "../notify/mailer";
 import { continueGoalLoop } from "./agent-runtime";
 import fs from "fs";
 import path from "path";
@@ -327,6 +329,10 @@ export class ActiveSession {
   // 🆕 D34: goal-self-report nudge 上限. 比 bgAgent (5) 少, 因为「prompt 末尾写
   //   个 markdown 块」是低门槛动作, 3 次仍不写 = model 真的不配合, 走 grader 兜底.
   protected static readonly MAX_GOAL_SELF_REPORT_NUDGES = 3;
+  // 🆕 2026-11-08 (task 6bb401b9 实证): grader 连续抛错 N 轮 → 升级告警 (只发一次).
+  //   3 = MAX_GOAL_SELF_REPORT_NUDGES 同档: 连续 3 轮 grader_error 说明不是偶发
+  //   抖动, 是模型/链路级故障, 再静默续跑就是烧钱.
+  protected static readonly GOAL_GRADER_ERROR_NOTIFY_THRESHOLD = 3;
   // Goal-driven loop (D20): 启动时从 task.prompt 解析 <goal>...</goal> marker.
   //   首匹配 = greedy enough 但只取首对大括号, 避免吃整段 prompt 进去.
   //   plan §9.5 漏洞 #1 (P1): marker 模式定死, 不让用户 config schema 撞上.
@@ -798,6 +804,13 @@ export class ActiveSession {
   // 不持久化 (阶段 4 用 mutateTaskMetadata 写 goal_history 数组).
   private lastGoalGraderReason: string | null = null;
 
+  // 🆕 2026-11-08 (task 6bb401b9 实证): goal grader 连续抛错的升级告警.
+  //   grader_error 兜底 = not_yet_met 续跑, 模型不稳定时 = 静默烧钱死循环
+  //   (生产实证 9+ 轮全 grader_sdk_failed 跑到 max_goal_rounds). 连续
+  //   GOAL_GRADER_ERROR_NOTIFY_THRESHOLD 轮抛错 → sendNotifyToUser 升级告警
+  //   (只发一次, 不随轮数重复轰炸), logEvent warning 留痕. grader 成功 → 计数归零.
+  private goalGraderConsecutiveErrors = 0;
+
   // 🆕 D34: 替换 D29 拼 head 方案. D29 bug = agent 第一轮拿 hint 后每轮 result
   //   都附 self-report 块, 污染中间轮输出 (用户 2026-09-17 实证). D34 新设计:
   //   - agent 自由跑, 不再被首轮 hint 绑架.
@@ -933,6 +946,7 @@ export class ActiveSession {
         llmConfigId: this.taskLlmConfigId,
       });
       this.lastGoalGraderReason = r.reason;
+      this.goalGraderConsecutiveErrors = 0; // grader 正常 = 抖动结束, 计数归零
       // 漏洞 #4 cost 归因: grader 调小模型 = 新增 cost. 阶段 2 gradeGoal 留 0 占位,
       //   但接口契约 (GoalGradeResult.costUsd) 已就位 — 累计 + 留痕, 等阶段 2 把
       //   真成本接进来也能无缝升级. logEvent 走 cost 类型 + cost_attribution 字段,
@@ -961,6 +975,28 @@ export class ActiveSession {
         `[ActiveSession] gradeGoal failed (task=${this.taskId}):`,
         (err as Error).message,
       );
+      // 🆕 2026-11-08 (task 6bb401b9 实证): 连续抛错到阈值 → 升级告警, 不再静默
+      //   续跑到 max_goal_rounds. 只在恰好命中阈值时发一次, 后续轮不重复轰炸;
+      //   grader 恢复成功 → 计数归零, 下次故障重新计数.
+      this.goalGraderConsecutiveErrors++;
+      if (
+        this.goalGraderConsecutiveErrors ===
+        ActiveSession.GOAL_GRADER_ERROR_NOTIFY_THRESHOLD
+      ) {
+        this.logEvent(
+          "warning",
+          JSON.stringify({
+            kind: "goal_grader_errors_escalated",
+            task_id: this.taskId,
+            consecutive_errors: this.goalGraderConsecutiveErrors,
+            last_error: this.lastGoalGraderReason,
+          }),
+        );
+        void sendNotifyToUser(this.userId, {
+          subject: `[goal grader 连续失败告警] task ${this.taskId.slice(0, 8)}`,
+          text: `goal grader 已连续 ${this.goalGraderConsecutiveErrors} 轮抛错, task 会在 not_yet_met 兜底下继续跑 (每轮烧 grader + agent 调用).\n最近错误: ${this.lastGoalGraderReason}\n建议: 检查 grader 模型 (${getGoalGraderModel()}) 在该供应商端点的稳定性, 或暂停该 task 排查.`,
+        }).catch(() => {}); // 通知失败不阻断主流程 (mailer 内部已不抛错, 双保险)
+      }
       return "not_yet_met";
     }
   }

@@ -198,21 +198,54 @@ describe("gradeGoal — 4 case + 抛错 + 边界", () => {
     expect(runSingleTurnLlmMock).not.toHaveBeenCalled();
   });
 
-  it("SDK 失败 (runSingleTurnLlm 返 null) → throw grader_sdk_failed", async () => {
-    runSingleTurnLlmMock.mockResolvedValueOnce(null);
+  it("SDK 失败 (runSingleTurnLlm 返 null) → 重试 1 次后仍 null → throw grader_sdk_failed (2026-11-08)", async () => {
+    runSingleTurnLlmMock.mockResolvedValue(null);
     await expect(gradeGoal(VALID_INPUT)).rejects.toThrow(/grader_sdk_failed/);
+    // 重试共 2 次 (GRADER_SDK_ATTEMPTS=2)
+    expect(runSingleTurnLlmMock).toHaveBeenCalledTimes(2);
   });
 
-  it("JSON 解析失败 (regex 不命中) → throw grader_json_parse_failed", async () => {
+  it("SDK 首次失败 (error_max_turns) + 重试成功 → 正常返回 verdict (2026-11-08 死循环修复)", async () => {
+    // 生产实证 task 6bb401b9: glm 系 maxTurns=1 下 subtype=error_max_turns 返 null,
+    //   旧逻辑直接 throw grader_sdk_failed → caller 兜底 not_yet_met 续跑 → 9+ 轮
+    //   假阴性死循环. 修复: null 重试一次, 第二次拿到正常 JSON 即返回.
+    runSingleTurnLlmMock
+      .mockResolvedValueOnce(null) // 第一次 error_max_turns
+      .mockResolvedValueOnce(JSON.stringify({ verdict: "met", reason: "重试成功" }));
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("met");
+    expect(r.reason).toBe("重试成功");
+    expect(runSingleTurnLlmMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("JSON 解析失败 (regex 不命中 + 无 verdict 字面值) → throw grader_json_parse_failed", async () => {
     runSingleTurnLlmMock.mockResolvedValueOnce(
       "模型只返回了一堆解释文字, 没 JSON",
     );
     await expect(gradeGoal(VALID_INPUT)).rejects.toThrow(/grader_json_parse_failed/);
   });
 
-  it("JSON.parse 失败 (抓到 {…} 但内容非法) → throw grader_json_parse_failed", async () => {
-    runSingleTurnLlmMock.mockResolvedValueOnce('{"verdict": "met", "reason": '); // 不完整
+  it("JSON.parse 失败但 verdict 字面值在场 (截断) → salvage 采纳 verdict (2026-11-08)", async () => {
+    // 生产实证 6bb401b9: 模型输出 `{"verdict": "met", "reason": ...` 在 reason
+    //   中途截断 (position 508 解析失败) → 旧逻辑 throw grader_json_parse_failed
+    //   → 假阴性死循环. 修复: regex 抓 verdict 字面值降级采纳.
+    runSingleTurnLlmMock.mockResolvedValueOnce('{"verdict": "met", "reason": }'); // 截断
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("met");
+    expect(r.reason).toMatch(/\(salvaged verdict from truncated JSON\)/);
+  });
+
+  it("JSON.parse 失败 + verdict 越界字面值 → 仍 throw (salvage 只认三态)", async () => {
+    runSingleTurnLlmMock.mockResolvedValueOnce('{"verdict": "meta", "reason": ');
     await expect(gradeGoal(VALID_INPUT)).rejects.toThrow(/grader_json_parse_failed/);
+  });
+
+  it("regex 不命中但 verdict 字面值在场 (畸形输出) → salvage 采纳 (2026-11-08)", async () => {
+    // 变体: 模型输出不完整大括号结构, VERDICT_REASON_JSON_RE 不命中 (无闭合 }).
+    runSingleTurnLlmMock.mockResolvedValueOnce('评估结果 {"verdict": "not_yet_met",');
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("not_yet_met");
+    expect(r.reason).toMatch(/\(salvaged verdict from malformed JSON\)/);
   });
 
   it("JSON 在 markdown fence 里 → regex 兜底命中 + 解析成功", async () => {
