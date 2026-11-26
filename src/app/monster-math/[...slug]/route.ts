@@ -15,6 +15,7 @@ const MIME: Record<string, string> = {
   ".png": "image/png",
   ".html": "text/html; charset=utf-8",
   ".json": "application/json",
+  ".pdf": "application/pdf",
 };
 
 // 功能: 把 /monster-math/<...> 映射到 ROOT 下的真实文件, 支持 Range, 流式返回
