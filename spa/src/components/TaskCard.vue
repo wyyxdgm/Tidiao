@@ -60,6 +60,9 @@ export interface TaskCardData {
   deleted_at?: string | null;
   /** v531: 排队原因人话串 (父组件投影时透传). queued 状态才渲染. */
   queued_reason?: string | null;
+  /** v533: 一次性定时执行 — ISO 8601 UTC. queued 状态下非空 = 定时等待中,
+      status chip 显示「定时 HH:MM」代替「排队中」. */
+  scheduled_run_at?: string | null;
 }
 
 interface TaskCardProps {
@@ -118,10 +121,22 @@ const statusClass = computed<string>(() =>
   STATUS_CHIP_CLASS[props.task.status] || 'tc-status-default',
 );
 
-/** status 标签 (含 unknown 兜底). */
-const statusLabel = computed<string>(() =>
-  STATUS_LABEL_KEYS[props.task.status] ? t(STATUS_LABEL_KEYS[props.task.status]) : props.task.status,
-);
+/** status 标签 (含 unknown 兜底).
+    v533: queued + scheduled_run_at = 定时等待中, chip 显示「定时 HH:MM」
+    (本地时区, parseDbTime 按 UTC 锚定解析 — 与 formatDateTime 同口径). */
+const statusLabel = computed<string>(() => {
+  if (
+    props.task.status === 'queued' &&
+    props.task.scheduled_run_at
+  ) {
+    const d = parseDbTime(props.task.scheduled_run_at);
+    if (d) {
+      const pad = (n: number): string => String(n).padStart(2, '0');
+      return t('tasks.card.scheduledAt', { time: `${pad(d.getHours())}:${pad(d.getMinutes())}` });
+    }
+  }
+  return STATUS_LABEL_KEYS[props.task.status] ? t(STATUS_LABEL_KEYS[props.task.status]) : props.task.status;
+});
 
 /** 优先级文本. priority>0 才显示. */
 const priorityText = computed<string | null>(() =>

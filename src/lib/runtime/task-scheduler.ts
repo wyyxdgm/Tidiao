@@ -118,10 +118,23 @@ export class TaskScheduler {
   //   调一次幂等的 schedule(), 空队列时 O(1). 间隔 env AO_SCHED_TICK_MS,
   //   默认 60000, unref 不挡进程退出.
   private heartbeat: NodeJS.Timeout;
+  // v533 (damo 2026-11-17): 一次性定时执行 (run_at) 的到点扫描回调, 由
+  //   AgentRuntime 注入 (fireScheduledTasks). 复用本心跳 tick 而不是新开
+  //   interval —— 定时精度 = tick 间隔 (默认 60s, AO_SCHED_TICK_MS 可调).
+  //   AgentRuntime 不直接 import 本类内部状态, 走 setter 注入保持单向依赖.
+  private dueScanner: (() => void) | null = null;
 
   constructor(maxConcurrency: number = 2) {
     this.maxConcurrency = maxConcurrency;
     this.heartbeat = setInterval(() => {
+      // v533: 到点定时任务扫描先于调度跑 (scanner 内部会 enqueue → 触发
+      //   schedule, 这里再兜底调一次). scanner 抛错不挡调度 —— 定时触发失败
+      //   由 AgentRuntime.fireScheduledTasks 自己 catch + 标 failed.
+      try {
+        this.dueScanner?.();
+      } catch {
+        /* scanner 失败不影响本轮调度 */
+      }
       void this.schedule().catch(() => {});
     }, getSchedulerTickMs());
     this.heartbeat.unref();
@@ -129,6 +142,11 @@ export class TaskScheduler {
 
   setRunner(runner: TaskRunner): void {
     this.runner = runner;
+  }
+
+  // v533: 注入到点定时扫描回调 (AgentRuntime.fireScheduledTasks), 每 tick 先调.
+  setDueScanner(scanner: () => void): void {
+    this.dueScanner = scanner;
   }
 
   setStatusChangeHandler(handler: StatusChangeHandler): void {

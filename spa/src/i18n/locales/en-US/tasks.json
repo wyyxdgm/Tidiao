@@ -460,7 +460,8 @@
     "card": {
       "unassigned": "Unassigned",
       "taskAria": "Task: {title}",
-      "ownerTitle": "Owner: {owner}"
+      "ownerTitle": "Owner: {owner}",
+      "scheduledAt": "Sched {time}"
     },
     "quickCreate": {
       "title": "New task",

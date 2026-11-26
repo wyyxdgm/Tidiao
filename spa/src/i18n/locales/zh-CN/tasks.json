@@ -460,7 +460,8 @@
     "card": {
       "unassigned": "未分配",
       "taskAria": "任务: {title}",
-      "ownerTitle": "归属：{owner}"
+      "ownerTitle": "归属：{owner}",
+      "scheduledAt": "定时 {time}"
     },
     "quickCreate": {
       "title": "新建任务",

@@ -382,9 +382,15 @@ export function createTask(def: TaskDefinition): Task {
     );
   }
 
+  // v533 (damo 2026-11-17): 一次性定时执行. def.run_at 非空 = 定时任务, 创建即
+  //   queued (等心跳到点扫描) + scheduled_run_at 落库; 否则 status 走 DDL 默认
+  //   pending, scheduled_run_at NULL —— 与从前完全一致 (默认路径零变化).
+  const scheduledRunAt = def.run_at ?? null;
+  const initialStatus = scheduledRunAt ? "queued" : "pending";
+
   const stmt = db.prepare(`
-    INSERT INTO tasks (id, title, description, prompt, priority, cwd, auto_approve, model, allowed_tools, max_turns, effort, tags, depends_on, project_id, version_id, type, role_id, owner_id, schedule_id, preflight_result, dispatched_by_task_id, llm_config_id, requirement_id, value_significance, value_kind, idea_id, node_id, work_class, auto_complete)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO tasks (id, title, description, prompt, status, scheduled_run_at, priority, cwd, auto_approve, model, allowed_tools, max_turns, effort, tags, depends_on, project_id, version_id, type, role_id, owner_id, schedule_id, preflight_result, dispatched_by_task_id, llm_config_id, requirement_id, value_significance, value_kind, idea_id, node_id, work_class, auto_complete)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const dependsOn = def.dependsOn ? JSON.stringify(def.dependsOn) : null;
@@ -394,6 +400,8 @@ export function createTask(def: TaskDefinition): Task {
     def.title,
     def.description || null,
     resolvedPrompt,
+    initialStatus,
+    scheduledRunAt,
     def.priority || 0,
     cwd,
     resolvedAllowed,
@@ -424,6 +432,19 @@ export function createTask(def: TaskDefinition): Task {
     // 波 2.5 (v528): DAG 校验已在 INSERT 前完成, 这里只落库 (0/1).
     resolvedAutoComplete
   );
+
+  // v533: 定时任务写排队原因, UI 排队卡片直接显示到点时间 (本地时区 HH:MM).
+  //   到点原子占用 (claimScheduledRun) 与出队 (scheduler setQueuedReason null)
+  //   都会清掉, 不怕残留.
+  if (scheduledRunAt) {
+    const d = new Date(scheduledRunAt);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    db.prepare("UPDATE tasks SET queued_reason = ? WHERE id = ?").run(
+      `定时 ${hh}:${mm} 触发, 到点自动启动`,
+      id,
+    );
+  }
 
   // Insert dependency relationships. 环检测已在 INSERT 前完成 (上面 DAG P1
   //   那块), 此处只管写入 + INSERT OR IGNORE 处理重复 depId.
@@ -1612,4 +1633,38 @@ export function getWaitingChild(parentTaskId: string): string | null {
   } catch {
     return null;
   }
+}
+
+// ---- v533 一次性定时执行 (run_at) ----
+
+// 功能: 取到点待触发的定时任务 (status=queued 且 scheduled_run_at <= now).
+// 关注点: scheduled_run_at 存 ISO 8601 UTC 字符串, 字符串比较 = 时间序 (同格式
+//   全库统一, 由 createTask/API 层保证); 只抓 queued —— 触发过/被抢先的任务
+//   scheduled_run_at 已被 claimScheduledRun 清 NULL, 天然不再命中.
+export function getDueScheduledTasks(nowIso: string): Task[] {
+  return getDb()
+    .prepare(
+      `SELECT * FROM tasks
+       WHERE status = 'queued'
+         AND deleted_at IS NULL
+         AND scheduled_run_at IS NOT NULL
+         AND scheduled_run_at <= ?
+       ORDER BY scheduled_run_at ASC`
+    )
+    .all(nowIso) as Task[];
+}
+
+// 功能: 原子占用一个定时任务的触发权 —— UPDATE 带 status/scheduled_run_at 双
+//   条件, 判定影响行数. 手动 start 与到点扫描并发时谁先占用谁触发, 输家拿到
+//   0 行 = 跳过, 不会双跑 (JS 单进程内 better-sqlite3 同步写, 行数判定可靠).
+// 关注点: 占用即清 scheduled_run_at (占用 = 定时语义已消费); 不碰 status ——
+//   后续 scheduler.enqueue 负责翻 running/保持 queued, 与手动 start 同路径.
+export function claimScheduledRun(taskId: string): boolean {
+  const r = getDb()
+    .prepare(
+      `UPDATE tasks SET scheduled_run_at = NULL
+       WHERE id = ? AND status = 'queued' AND scheduled_run_at IS NOT NULL`
+    )
+    .run(taskId);
+  return r.changes === 1;
 }

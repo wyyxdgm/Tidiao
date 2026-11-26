@@ -51,6 +51,9 @@ export interface UnassignedTask {
   deleted_at: string | null;
   /** v531: 排队原因 (后端 GET /api/tasks 返回全字段自动带; queued 卡片显示). */
   queued_reason?: string | null;
+  /** v533: 一次性定时执行 — ISO 8601 UTC. queued + 非空 = 定时等待中
+      (TaskCard status chip 显示「定时 HH:MM」). */
+  scheduled_run_at?: string | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -154,6 +157,9 @@ export interface CreateTaskBody {
   // 波2.5 (v528): 任务级自动验收 — reviewing 瞬间自动翻 completed.
   // 仅 DAG 项目可用 (否则 400 AUTO_COMPLETE_REQUIRES_DAG).
   autoComplete?: boolean;
+  // v533: 一次性定时执行 — ISO 8601 字符串 (含时区, e.g. "2026-11-17T15:30:00+08:00").
+  // 传了 = 创建后 queued 等到点自动启动; 不传 = 行为同从前.
+  run_at?: string;
 }
 
 /** 新建任务 — POST /api/tasks. 响应返完整 task row (后端 createTask return). */

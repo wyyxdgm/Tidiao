@@ -51,6 +51,7 @@
   | 派发方 task | 记录本任务由哪个上游 task 派发（可选，仅 API/CLI 传入） | 无 |
   | 角色预设 | 挂 Role 配置包：prompt 头部加 `[role: 名称]` 前缀 + 继承 model/effort/max_turns/allowed_tools 默认（显式字段优先）。全局角色任意项目可选，项目专属角色只在该项目出现（波3 P5 SPA 下拉，设置 → 角色 维护） | 不使用 |
   | 自动验收 | reviewing 瞬间自动翻 completed（复用 approve 全部副作用）；**仅 DAG 项目可用**（波2.5 v528，非 DAG 置灰） | 关 |
+  | run_at（API） | 一次性定时执行（见下方功能点）；仅 `POST /api/tasks` 可传 | 不定时 |
 
   **工具预设**：提供 4 个快捷组合
   - **全开**：所有 10 个工具
@@ -63,6 +64,26 @@
   - `auto_approve=false` 时 Agent 每次使用写入类工具都需人工审批
   - 允许的工具是**限制性**的：列表外的工具会被 `canUseTool` 拒绝
   - 「计划」预设故意排除 Bash，因为 Bash 可通过 `echo >` / `sed -i` 绕过 Write 限制
+
+### 功能点：一次性定时执行（`run_at`，v533）
+
+- **是什么**：创建任务时指定一个未来时间点，任务到点自动启动（单次，非周期 cron）。周期任务仍走 [05-定时任务](./05-scheduling.md)
+- **怎么用**（API/CLI）：
+  ```bash
+  curl -X POST /api/tasks -d '{
+    "project_id": "...", "title": "...", "prompt": "...",
+    "run_at": "2026-11-17T15:30:00+08:00"
+  }'
+  ```
+  - `run_at` = ISO 8601 字符串，**须含时区**（`+08:00` 或 `Z`）；解析失败或早于当前时间 → 400（`RUN_AT_INVALID` / `RUN_AT_IN_PAST`）
+  - 创建后任务状态 `queued`，落库 `scheduled_run_at`（ISO UTC），**不会立即执行**
+  - 到点由调度器心跳扫描自动触发（默认精度 60s，env `AO_SCHED_TICK_MS` 可调），走与手动 start **完全相同**的路径——全局并发 / 项目并行上限 / 每用户并发 / 内存闸门全部生效；到点时槽位满则照常排队等槽
+  - 到点触发失败 → 状态 `failed`，error 写明 `scheduled start 失败: <原因>`
+  - 手动提前启动：对定时等待中的任务调 `POST /api/tasks/<id>/start` = 提前触发（原子占用 `scheduled_run_at`，与到点扫描并发也只跑一份）
+  - 列表/详情响应带 `scheduled_run_at`；卡片状态 chip 显示「定时 HH:MM」（排队原因显示完整文案）
+- **注意**：
+  - 平台重启后定时等待中的任务**保持 queued 继续等**（重启不丢定时，已到点的下一心跳立即触发）——与普通 queued 任务重启即恢复入队不同
+  - 不传 `run_at` 的任务行为与从前完全一致
 
 ### 功能点：任务依赖
 

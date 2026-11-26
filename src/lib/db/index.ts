@@ -2868,6 +2868,16 @@ const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean 
       ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  // v533 (damo 2026-11-17): 一次性定时执行 (run_at). POST /api/tasks 传 run_at
+  //   时任务创建即 queued 且落库 scheduled_run_at (ISO 8601 UTC, 与 started_at
+  //   同款存法), 到点由 TaskScheduler 心跳扫描触发 (走 startTask 同一路径).
+  //   NULL = 非定时任务, 行为零变化. additive 列, 纯 ALTER 无重建表。
+  {
+    version: 533,
+    sql: `
+      ALTER TABLE tasks ADD COLUMN scheduled_run_at TEXT;
+    `,
+  },
 ];
 
 function runIncrementalMigrations(db: Database.Database): void {

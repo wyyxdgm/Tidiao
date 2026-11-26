@@ -118,6 +118,35 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // v533 (damo 2026-11-17): 一次性定时执行. body.run_at 可选, ISO 8601 字符串
+  //   (须含时区, e.g. "2026-11-17T15:30:00+08:00" / "...Z"). 解析失败或早于
+  //   当前时间 → 400; 合法值统一转 toISOString() (UTC) 传给 createTask 落库
+  //   scheduled_run_at. 不传 = 行为与从前完全一致. (放 def 构造前: def.run_at
+  //   引用 runAtIso, 声明必须先行.)
+  let runAtIso: string | undefined;
+  if (body.run_at !== undefined && body.run_at !== null && body.run_at !== "") {
+    if (typeof body.run_at !== "string") {
+      return NextResponse.json(
+        { error: "run_at must be an ISO 8601 datetime string", code: "RUN_AT_INVALID" },
+        { status: 400 }
+      );
+    }
+    const parsed = new Date(body.run_at);
+    if (isNaN(parsed.getTime())) {
+      return NextResponse.json(
+        { error: `run_at 无法解析: "${body.run_at}" 不是合法的 ISO 8601 时间`, code: "RUN_AT_INVALID" },
+        { status: 400 }
+      );
+    }
+    if (parsed.getTime() <= Date.now()) {
+      return NextResponse.json(
+        { error: `run_at 必须晚于当前时间 (got ${parsed.toISOString()})`, code: "RUN_AT_IN_PAST" },
+        { status: 400 }
+      );
+    }
+    runAtIso = parsed.toISOString();
+  }
+
   const def: TaskDefinition = {
     title: body.title,
     prompt: body.prompt,
@@ -160,6 +189,8 @@ export async function POST(request: NextRequest) {
     // 波 2.5 (docs/plans/auto-complete-dag.md D7.2#4): 透传 auto_complete.
     //   createTask 内做 DAG 硬校验, 抛 AUTO_COMPLETE_REQUIRES_DAG → 下方 catch 转 400.
     auto_complete: body.autoComplete,
+    // v533: 一次性定时执行. 上面已校验并转 ISO UTC; undefined = 非定时任务.
+    run_at: runAtIso,
   };
 
   // v132 (D10) 软警告: value_significance 缺失时 console.warn + 业务日志记录,

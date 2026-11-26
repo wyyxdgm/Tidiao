@@ -136,6 +136,10 @@ export interface Task {
   idea_id: string | null;
   node_id: string | null;
   work_class: string | null;
+  // v533 (damo 2026-11-17): 一次性定时执行. 非 NULL = 定时等待中 (status=queued,
+  //   到点由心跳扫描触发); 触发时被原子占用清 NULL (claimScheduledRun), 所以
+  //   NULL 既表示「非定时任务」也表示「已触发/已抢先」. ISO 8601 UTC 字符串.
+  scheduled_run_at: string | null;
 }
 
 export interface TaskDefinition {
@@ -178,6 +182,11 @@ export interface TaskDefinition {
   //   审批) 正交. agent 显式写 awaiting_owner_review marker 的任务 approveTask 会拒
   //   → 保持 reviewing 等人 (安全兜底).
   auto_complete?: boolean;
+  // v533 (damo 2026-11-17): 一次性定时执行. 给了 run_at 的任务创建后不立即启动 —
+  //   status 直接落 queued + scheduled_run_at (ISO 8601 UTC, API 层已把用户输入
+  //   解析/校验成 toISOString()), 到点由 TaskScheduler 心跳扫描走 startTask 同一
+  //   路径触发. 不传/NULL = 立即可启动, 行为与从前一致.
+  run_at?: string;
 }
 
 export interface Project {

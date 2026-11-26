@@ -16,6 +16,8 @@ import {
   peekPendingMessages,
   mutateTaskMetadata,
   getTaskTimeoutOverrideMinutes,
+  getDueScheduledTasks,
+  claimScheduledRun,
 } from "../db/tasks";
 import { insertEvent, getEventsByTaskId } from "../db/events";
 import { createSession } from "../db/sessions";
@@ -280,6 +282,10 @@ export class AgentRuntime {
   constructor() {
     this.scheduler = new TaskScheduler(getGlobalMaxConcurrency());
     this.scheduler.setRunner(this.runTask.bind(this));
+    // v533 (damo 2026-11-17): 一次性定时执行 (run_at) 到点扫描. 复用调度器
+    //   心跳 tick, 每轮先扫 DB 到期的 queued 定时任务再调度 (fireScheduledTasks
+    //   内部 startTask → enqueue → schedule, 与手动 start 完全同路径).
+    this.scheduler.setDueScanner(() => this.fireScheduledTasks());
     this.scheduler.setStatusChangeHandler((taskId, from, to, reason) => {
       this.emitEvent(taskId, {
         type: "status_change",
@@ -382,6 +388,13 @@ export class AgentRuntime {
         });
         recovered++;
       } else if (task.status === "queued") {
+        // v533: 定时等待中的任务 (run_at 创建, scheduled_run_at 未到/已到) 不在
+        //   此恢复 —— 重启清空内存队列后它们保持 queued + scheduled_run_at, 由
+        //   心跳扫描 (fireScheduledTasks) 到点触发; 已到点的下一 tick 立即触发.
+        //   若在这里 enqueue 会绕过定时语义 (重启 = 立即执行).
+        if (task.scheduled_run_at) {
+          continue;
+        }
         // Queued tasks can be re-queued. Fork tasks (forked_from_session_id
         // is set) must be re-enqueued with mode="fork" so the scheduler calls
         // session.resume() instead of session.start() — the SDK session
@@ -433,13 +446,71 @@ export class AgentRuntime {
     return task;
   }
 
+  // v533 (damo 2026-11-17): 一次性定时执行 (run_at) 到点扫描. 由 TaskScheduler
+  //   心跳每 tick 调一次 (默认 60s, AO_SCHED_TICK_MS 可调 → 定时精度 = tick 间隔).
+  // 关注点:
+  //   - 只抓 status='queued' 且 scheduled_run_at <= now (getDueScheduledTasks);
+  //     每个任务先原子占用 (startTask 内 claimScheduledRun, 判定行数) 再走
+  //     enqueue —— 与手动 start 完全同路径, 并发闸门 (全局/cwd/owner/mem) 全生效.
+  //   - 占用失败 = 被手动提前 start 抢先, 静默跳过 (正常竞争不是错误).
+  //   - 占用成功但启动同步段抛错 → 标 failed + error 写明「scheduled start 失败」
+  //     并发 status_change 事件; 不自动重试 —— 定时触发失败要可见, 静默重试会让
+  //     派发方拿不到失败信号.
+  private fireScheduledTasks(): void {
+    let due: ReturnType<typeof getDueScheduledTasks>;
+    try {
+      due = getDueScheduledTasks(new Date().toISOString());
+    } catch (err) {
+      console.error("[AgentRuntime] scheduled-tick query failed:", err);
+      return;
+    }
+    if (due.length === 0) return;
+    console.log(
+      `[AgentRuntime] scheduled-tick: ${due.length} task(s) due, firing`,
+    );
+    for (const t of due) {
+      try {
+        this.startTask(t.id, undefined, "scheduled_start");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("being started by its schedule")) continue;
+        console.error(`[AgentRuntime] scheduled start failed for ${t.id}: ${msg}`);
+        try {
+          updateTaskStatus(t.id, "failed", {
+            error: `scheduled start 失败: ${msg}`,
+            completed_at: new Date().toISOString(),
+          });
+          insertEvent({
+            task_id: t.id,
+            type: "status_change",
+            data: JSON.stringify({
+              from: "queued",
+              to: "failed",
+              reason: "scheduled_start_error",
+              source: "auto",
+            }),
+          });
+        } catch (e) {
+          console.error(`[AgentRuntime] failed to mark ${t.id} as failed:`, e);
+        }
+      }
+    }
+  }
+
   // Start a task (enqueue for scheduling)
   // 🆕 R131 (damo 2026-09-15): await_user 加入 startTask 允许列表 (用户拍板后
   //   直接 enqueue 即可继续, 与 paused 走相同 resume 模式).
   startTask(taskId: string, opts?: RunOpts, reason?: string): void {
     const task = getTaskById(taskId);
     if (!task) throw new Error(`Task ${taskId} not found`);
-    if (
+    if (task.status === "queued" && task.scheduled_run_at) {
+      // v533: 定时等待中的任务 (run_at 创建, 还没到点) — 手动 start = 提前触发.
+      // 先原子占用 scheduled_run_at (UPDATE ... WHERE status='queued' 判定行数):
+      // 到点扫描与手动 start 并发时谁先占用谁触发, 输家拿 0 行直接失败, 不会双跑.
+      if (!claimScheduledRun(taskId)) {
+        throw new Error(`Task ${taskId} is being started by its schedule`);
+      }
+    } else if (
       task.status !== "pending" &&
       task.status !== "paused" &&
       task.status !== "failed" &&
