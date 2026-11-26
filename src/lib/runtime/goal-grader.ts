@@ -125,7 +125,10 @@ ${evidenceSection}
 //   verdict 字段 → 旧 regex 不匹 → grader_json_parse_failed (ao-prod log 实证,
 //   task 3531c8cf)。regex 放宽到 verdict|overall 都认; 解析层 verdict 优先,
 //   overall 作 fallback。
-const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"(?:verdict|overall)"[\s\S]*?\}/;
+// 🆕 2026-11-08 (端到端实测 glm-5.3-flash 第三形态): 偶发把 verdict 写成
+//   result: {"result":"met","reason":"..."} → 旧 regex 不命中 → 假阴性.
+//   regex 放宽到 result 也认 (加 \s*: 锚定字段名, 防 goal_1_ply 之类键被误吃).
+const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"(?:verdict|overall|result)"\s*:[\s\S]*?\}/;
 
 // 🆕 2026-11-08 (task 6bb401b9 实证): grader 抛 grader_sdk_failed 时重试一次.
 //   runSingleTurnLlm 以 maxTurns=1 调 SDK, anthropic 兼容端点 (GLM/DeepSeek 系)
@@ -140,7 +143,7 @@ const GRADER_SDK_ATTEMPTS = 2;
 //   在 reason 中途被截断 (position 508 解析失败) → 旧逻辑直接 throw
 //   grader_json_parse_failed → caller 当 not_yet_met 续跑 → 假阴性死循环.
 //   regex 直接从 raw 里抓 verdict/overall 字段的字面值, 不依赖完整 JSON.
-const SALVAGE_VERDICT_RE = /"(?:verdict|overall)"\s*:\s*"(met|not_yet_met|impossible)"/;
+const SALVAGE_VERDICT_RE = /"(?:verdict|overall|result)"\s*:\s*"(met|not_yet_met|impossible)"/;
 
 // reason 上限 80 字 (§9.1 系统 prompt 字面: "<一句中文解释, ≤80 字>").
 const MAX_REASON_CHARS = 80;
@@ -285,7 +288,7 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
     throw new Error(`grader_json_parse_failed: ${raw.slice(0, 200)}`);
   }
 
-  let parsed: { verdict?: unknown; reason?: unknown; overall?: unknown };
+  let parsed: { verdict?: unknown; reason?: unknown; overall?: unknown; result?: unknown };
   try {
     parsed = JSON.parse(match[0]);
   } catch (err) {
@@ -312,12 +315,16 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
 
   // 2026-11-06: verdict 优先, "overall" 别名 fallback (glm 系分目标打分时把总结
   //   放在 overall 字段, 见 VERDICT_REASON_JSON_RE 注释).
+  // 🆕 2026-11-08: "result" 别名 (端到端实测 glm-5.3-flash 偶发把 verdict 写成
+  //   result: {"result":"met","reason":"..."} → 旧 regex 不命中 → 假阴性).
   const rawVerdict =
     typeof parsed.verdict === "string"
       ? parsed.verdict
       : typeof parsed.overall === "string"
         ? parsed.overall
-        : "";
+        : typeof parsed.result === "string"
+          ? parsed.result
+          : "";
   const reason =
     typeof parsed.reason === "string"
       ? parsed.reason.trim().slice(0, MAX_REASON_CHARS)
