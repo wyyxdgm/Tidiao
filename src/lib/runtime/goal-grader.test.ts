@@ -198,6 +198,32 @@ describe("gradeGoal — 4 case + 抛错 + 边界", () => {
     expect(r3.verdict).toBe<GoalVerdict>("impossible");
   });
 
+  // 🆕 2026-11-08: "judgment" 别名 (task 6bb401b9 实证: glm 系 grader 输出完整合规
+  //   JSON、判定 met, 但顶层字段写成 judgment → 旧 regex 不命中 → 假阴性).
+  it("glm judgment 别名 {\"judgment\":\"met\",...} → 取 judgment (task 6bb401b9 实测形态)", async () => {
+    runSingleTurnLlmMock.mockResolvedValueOnce(
+      '{"judgment":"met","reason":"self-report 与 goal 一一对应且证据可观察"}',
+    );
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("met");
+    expect(r.reason).toBe("self-report 与 goal 一一对应且证据可观察");
+  });
+
+  it("verdict 与 judgment 同时在场 → verdict 优先", async () => {
+    runSingleTurnLlmMock.mockResolvedValueOnce(
+      JSON.stringify({ verdict: "not_yet_met", judgment: "met", reason: "以 verdict 为准" }),
+    );
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("not_yet_met");
+  });
+
+  it("judgment 别名 truncated {\"judgment\":\"impossible\" → salvage 采纳", async () => {
+    runSingleTurnLlmMock.mockResolvedValueOnce('{"judgment":"impossible","reason": }');
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("impossible");
+    expect(r.reason).toMatch(/\(salvaged verdict from truncated JSON\)/);
+  });
+
   it("verdict 越界 (typo 'meta') → 视为 not_yet_met + reason 标记 invalid + console.warn", async () => {
     runSingleTurnLlmMock.mockResolvedValueOnce(
       JSON.stringify({ verdict: "meta", reason: "已改完" }),

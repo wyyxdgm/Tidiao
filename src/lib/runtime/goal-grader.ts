@@ -50,7 +50,7 @@ self-report 是 agent 在 result 中明确写出的, 包含它做了哪些动作
 你需要判断 self-report 中目标是否已经达成。
 只输出严格的 JSON, 不要任何解释或 markdown 代码块包裹:
 {"verdict": "met" | "not_yet_met" | "impossible", "reason": "<一句中文解释, ≤80 字>"}
-顶层字段名必须用 "verdict" 和 "reason" (不要写成 "overall", 也不要按目标逐条打分)。
+顶层字段名必须用 "verdict" 和 "reason" (不要写成 "overall" 或 "judgment", 也不要按目标逐条打分)。
 
 verdict 含义:
 - "met": agent self-report 写 done 且产出内容与 goal 描述一致 (文件被修改且内容匹配 /
@@ -128,7 +128,13 @@ ${evidenceSection}
 // 🆕 2026-11-08 (端到端实测 glm-5.3-flash 第三形态): 偶发把 verdict 写成
 //   result: {"result":"met","reason":"..."} → 旧 regex 不命中 → 假阴性.
 //   regex 放宽到 result 也认 (加 \s*: 锚定字段名, 防 goal_1_ply 之类键被误吃).
-const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"(?:verdict|overall|result)"\s*:[\s\S]*?\}/;
+//
+// 🆕 2026-11-08: 兼容 "judgment" 别名. 实证 glm 系 grader (task 6bb401b9) 拿到
+//   合规 self-report 后输出 `{"judgment":"met","reason":"..."}` — 判定正确但
+//   顶层字段写成 judgment → 旧 regex 不命中 → grader_json_parse_failed →
+//   caller 当 not_yet_met 续跑 (假阴性)。regex 放宽到 judgment 也认; 解析层
+//   verdict 优先, judgment 作 fallback (与 overall 同待遇)。
+const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"(?:verdict|overall|result|judgment)"\s*:[\s\S]*?\}/;
 
 // 🆕 2026-11-08 (task 6bb401b9 实证): grader 抛 grader_sdk_failed 时重试一次.
 //   runSingleTurnLlm 以 maxTurns=1 调 SDK, anthropic 兼容端点 (GLM/DeepSeek 系)
@@ -143,7 +149,7 @@ const GRADER_SDK_ATTEMPTS = 2;
 //   在 reason 中途被截断 (position 508 解析失败) → 旧逻辑直接 throw
 //   grader_json_parse_failed → caller 当 not_yet_met 续跑 → 假阴性死循环.
 //   regex 直接从 raw 里抓 verdict/overall 字段的字面值, 不依赖完整 JSON.
-const SALVAGE_VERDICT_RE = /"(?:verdict|overall|result)"\s*:\s*"(met|not_yet_met|impossible)"/;
+const SALVAGE_VERDICT_RE = /"(?:verdict|overall|result|judgment)"\s*:\s*"(met|not_yet_met|impossible)"/;
 
 // reason 上限 80 字 (§9.1 系统 prompt 字面: "<一句中文解释, ≤80 字>").
 const MAX_REASON_CHARS = 80;
@@ -288,7 +294,7 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
     throw new Error(`grader_json_parse_failed: ${raw.slice(0, 200)}`);
   }
 
-  let parsed: { verdict?: unknown; reason?: unknown; overall?: unknown; result?: unknown };
+  let parsed: { verdict?: unknown; reason?: unknown; overall?: unknown; result?: unknown; judgment?: unknown };
   try {
     parsed = JSON.parse(match[0]);
   } catch (err) {
@@ -317,6 +323,8 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
   //   放在 overall 字段, 见 VERDICT_REASON_JSON_RE 注释).
   // 🆕 2026-11-08: "result" 别名 (端到端实测 glm-5.3-flash 偶发把 verdict 写成
   //   result: {"result":"met","reason":"..."} → 旧 regex 不命中 → 假阴性).
+  //   同日: "judgment" 别名 (task 6bb401b9, glm 系把 verdict 写成 judgment,
+  //   与 overall 同待遇 fallback).
   const rawVerdict =
     typeof parsed.verdict === "string"
       ? parsed.verdict
@@ -324,7 +332,9 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
         ? parsed.overall
         : typeof parsed.result === "string"
           ? parsed.result
-          : "";
+          : typeof parsed.judgment === "string"
+            ? parsed.judgment
+            : "";
   const reason =
     typeof parsed.reason === "string"
       ? parsed.reason.trim().slice(0, MAX_REASON_CHARS)
