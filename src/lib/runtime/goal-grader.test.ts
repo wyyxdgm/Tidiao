@@ -136,6 +136,32 @@ describe("gradeGoal — 4 case + 抛错 + 边界", () => {
     expect(r.reason).toBe("README 不存在, 无法改");
   });
 
+  // 2026-11-06: glm 系 grader 实测会无视 schema 输出分目标打分, 把总结放
+  //   "overall" 字段 (ao-prod log 实证 task 3531c8cf)。verdict 缺失 + overall
+  //   在场 → overall 作为 fallback 被采纳。
+  it("glm 分目标打分形态 (verdict 缺失, overall 别名) → 取 overall", async () => {
+    runSingleTurnLlmMock.mockResolvedValueOnce(
+      JSON.stringify({
+        goal_1_ply: "met",
+        goal_2_viewer: "met",
+        goal_3_calibration: "not_yet_met",
+        overall: "not_yet_met",
+        reason: "goal3 的 bbox 证据不足",
+      }),
+    );
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("not_yet_met");
+    expect(r.reason).toBe("goal3 的 bbox 证据不足");
+  });
+
+  it("verdict 与 overall 同时在场 → verdict 优先", async () => {
+    runSingleTurnLlmMock.mockResolvedValueOnce(
+      JSON.stringify({ verdict: "met", overall: "not_yet_met", reason: "以 verdict 为准" }),
+    );
+    const r = await gradeGoal(VALID_INPUT);
+    expect(r.verdict).toBe<GoalVerdict>("met");
+  });
+
   it("verdict 越界 (typo 'meta') → 视为 not_yet_met + reason 标记 invalid + console.warn", async () => {
     runSingleTurnLlmMock.mockResolvedValueOnce(
       JSON.stringify({ verdict: "meta", reason: "已改完" }),

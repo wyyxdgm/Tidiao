@@ -50,6 +50,7 @@ type QueryCall = {
     cwd?: string;
     model?: string;
     allowedTools?: string[];
+    disallowedTools?: string[];
     maxTurns?: number;
     includePartialMessages?: boolean;
     env?: Record<string, string | undefined>;
@@ -140,6 +141,18 @@ describe("llm-summarize 契约 (R122 T5-A + 阶段 2 runSingleTurnLlm 抽取共�
     await summarizeTitle({ task, promptHead: "x", checkpointSummaries: [] });
     const call = captureLastCall();
     expect(call.options.allowedTools).toEqual([]);
+  });
+
+  it("disallowedTools 覆盖内置工具 (从模型视野移除, 防 glm 系第 1 turn 调 Bash 撞 error_max_turns)", async () => {
+    queryMock.mockReturnValueOnce(makeAsyncIterableSuccess("ok 标题"));
+    await summarizeTitle({ task, promptHead: "x", checkpointSummaries: [] });
+    const call = captureLastCall();
+    const dis = call.options.disallowedTools ?? [];
+    // 高频被调的几个必须在场 (2026-11-06 grader 实测: glm-5.3-flash 调 Bash,
+    // glm-4.5-flash 调 TaskCreate, 均 maxTurns=1 终局 error_max_turns)
+    for (const t of ["Bash", "Read", "Write", "TaskCreate", "Glob", "Grep"]) {
+      expect(dis).toContain(t);
+    }
   });
 
   it("maxTurns = 1 (single-turn)", async () => {

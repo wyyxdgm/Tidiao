@@ -50,6 +50,7 @@ self-report 是 agent 在 result 中明确写出的, 包含它做了哪些动作
 你需要判断 self-report 中目标是否已经达成。
 只输出严格的 JSON, 不要任何解释或 markdown 代码块包裹:
 {"verdict": "met" | "not_yet_met" | "impossible", "reason": "<一句中文解释, ≤80 字>"}
+顶层字段名必须用 "verdict" 和 "reason" (不要写成 "overall", 也不要按目标逐条打分)。
 
 verdict 含义:
 - "met": agent self-report 写 done 且产出内容与 goal 描述一致 (文件被修改且内容匹配 /
@@ -117,7 +118,14 @@ ${evidenceSection}
 //   → caller catch 当 not_yet_met → 5 轮 → failed (根因 D29 case1: 文件真写对了, 仅
 //   grader JSON regex 不匹). 新 regex 只要求 verdict 字段, reason 缺失由解析逻辑
 //   line 240-243 兜底为空串.
-const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"verdict"[\s\S]*?\}/;
+//
+// 🆕 2026-11-06: 兼容 "overall" 别名. 实测 glm 系 grader (5.3 / 5.3-flash) 拿到
+//   多条 goal 的 self-report 时, 无视 system prompt schema 输出分目标打分
+//   `{"goal_1_ply":"met",...,"overall":"not_yet_met","reason":"..."}` — 没有
+//   verdict 字段 → 旧 regex 不匹 → grader_json_parse_failed (ao-prod log 实证,
+//   task 3531c8cf)。regex 放宽到 verdict|overall 都认; 解析层 verdict 优先,
+//   overall 作 fallback。
+const VERDICT_REASON_JSON_RE = /\{[\s\S]*?"(?:verdict|overall)"[\s\S]*?\}/;
 
 // reason 上限 80 字 (§9.1 系统 prompt 字面: "<一句中文解释, ≤80 字>").
 const MAX_REASON_CHARS = 80;
@@ -236,7 +244,7 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
     throw new Error(`grader_json_parse_failed: ${raw.slice(0, 200)}`);
   }
 
-  let parsed: { verdict?: unknown; reason?: unknown };
+  let parsed: { verdict?: unknown; reason?: unknown; overall?: unknown };
   try {
     parsed = JSON.parse(match[0]);
   } catch (err) {
@@ -245,7 +253,14 @@ export async function gradeGoal(input: GoalGradeInput): Promise<GoalGradeResult>
     );
   }
 
-  const rawVerdict = typeof parsed.verdict === "string" ? parsed.verdict : "";
+  // 2026-11-06: verdict 优先, "overall" 别名 fallback (glm 系分目标打分时把总结
+  //   放在 overall 字段, 见 VERDICT_REASON_JSON_RE 注释).
+  const rawVerdict =
+    typeof parsed.verdict === "string"
+      ? parsed.verdict
+      : typeof parsed.overall === "string"
+        ? parsed.overall
+        : "";
   const reason =
     typeof parsed.reason === "string"
       ? parsed.reason.trim().slice(0, MAX_REASON_CHARS)

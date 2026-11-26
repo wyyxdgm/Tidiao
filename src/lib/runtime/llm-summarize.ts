@@ -57,6 +57,25 @@ const MAX_TRANSCRIPT_CHARS = 4096;    // R144: 取自 summarizeTranscriptForGrad
 //      系统 prompt 期望 ≤ 36 字符; 40 是 backstop (清洗后还超就带「…」截断).
 const MAX_OUTPUT_CHARS = 40;
 
+// 2026-11-06 (goal-loop grader 全量失效修复): allowedTools=[] 只挡「审批通过」,
+//   不挡「模型看见工具」。glm 系模型 (glm-5.3-flash / glm-4.5-flash 实测) 在
+//   gradeGoal 的评判 prompt 下第 1 turn 就试图调 Bash/TaskCreate 想自己验证
+//   产物文件; 本 wrapper 不挂 canUseTool → 调用被拒 → maxTurns=1 直接终局
+//   subtype=error_max_turns → 返 null → caller 报 grader_sdk_failed。
+//   平台实证: task 06ad8cc8 / 06789250 / 2c9dd3e2 goal_history 全 not_yet_met,
+//   pm2 ao-prod-error log 连续 「runSingleTurnLlm non-success (model=glm-5.3-flash):
+//   subtype=error_max_turns」。disallowedTools 把工具从模型视野彻底移除 (SDK
+//   还会挡 harness 内部工具), 模型只能纯文本作答。同 prompt 同模型复测立即
+//   subtype=success (33s, 纯文本 JSON)。
+const DISALLOWED_SINGLE_TURN_TOOLS = [
+  "Task", "Agent", "Bash", "Glob", "Grep", "Read", "Edit", "Write",
+  "NotebookEdit", "WebFetch", "WebSearch", "TodoWrite", "TodoRead",
+  "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "SlashCommand",
+  "KillShell", "TaskStop", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",
+  "TaskOutput", "ScheduleWakeup", "SendMessage", "ReportFindings",
+  "Workflow", "Monitor", "LoadSkill", "Skill", "ToolSearch",
+];
+
 export interface SummarizeTitleInput {
   task: Task;
   /** prompt 头 N 字符 (caller 已 slice 过, 兜底再截一次). */
@@ -134,6 +153,7 @@ export async function runSingleTurnLlm(
         cwd: tmpCwd,
         model: modelId,
         allowedTools: [],           // 显式禁止工具, 防写文件 / 跑命令
+        disallowedTools: DISALLOWED_SINGLE_TURN_TOOLS, // 从模型视野移除工具 (见 R-GL-1 注释)
         maxTurns: 1,                // single-turn, 收一次 result 即停
         includePartialMessages: false,
         env,
