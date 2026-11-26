@@ -38,6 +38,7 @@ import RightDock from '@/components/RightDock.vue';
 import ForkModal from '@/components/ForkModal.vue';
 import { restoreTask } from '@/api/tasks';
 import { createTaskStreamSubscription } from '@/composables/useTaskStream';
+import { createReplayStatusBuffer } from '@/composables/useReplayStatusBuffer';
 import {
   taskResources,
   acquireTaskResourcesPolling,
@@ -294,6 +295,17 @@ const taskStreamSub = createTaskStreamSubscription(
   () => scheduleSilentRefresh(),
 );
 
+/* R258: history 回放的 status_change 去抖缓冲 — 逐条 set liveStatus 会把状态
+   拉回历史轨迹走一遍 (CDP 实录 queued→running→reviewing 三连跳 = 状态栏按钮
+   「闪一下」). 回放值进缓冲只落地最后一条; 实时 status_change 到达即 cancel
+   (实时比回放新鲜). 详见 useReplayStatusBuffer.ts 头注. */
+const replayStatus = createReplayStatusBuffer({
+  currentTaskId: () => taskId.value,
+  apply: (to) => {
+    liveStatus.value = to as TaskStatus;
+  },
+});
+
 function startStream(): void {
   taskStreamSub.attach();
 }
@@ -305,6 +317,8 @@ function stopStream(): void {
 function handleStreamEvent(ev: any): void {
   switch (ev?.type) {
     case 'status_change':
+      // R258: 实时事件比回放新鲜, 先丢掉待落地的回放值 (防旧覆盖新).
+      replayStatus.cancel();
       // R56-C2: 后端 status_change 事件字段是 `to`(不是 `status`),
       // 老 SPA 读 ev.status = 永远 undefined → liveStatus 卡在初始值
       // (=task.value.status, 比如 reviewing=待审核), 不会随状态变化更新.
@@ -408,9 +422,12 @@ function handleStreamEvent(ev: any): void {
          断线重连 / 后开页面时用它校准 liveStatus. 之前只消费 user_dialog_*,
          状态只认实时 status_change 事件 → 断线窗口内翻的状态前端永远看不到
          ("跑完了还显示运行中" 实证根因). from===to 的合成 anchor (running→
-         running, 只带 timeout_ms) 不覆盖 liveStatus 之外还有初值兜底, 无害. */
+         running, 只带 timeout_ms) 不覆盖 liveStatus 之外还有初值兜底, 无害.
+         R258: 不再逐条 set — 逐条应用会把状态拉回历史轨迹走一遍 (排队中→
+         运行中→…→待审核, 状态栏按钮肉眼可见三连闪). 改进缓冲 (replayStatus),
+         burst 静默 120ms 后只落地最后一条 (= 当前真状态, R256 校准语义保留). */
       if (ev.event_type === 'status_change' && typeof data.to === 'string') {
-        liveStatus.value = data.to as TaskStatus;
+        replayStatus.record(data.to);
       }
       break;
     }
@@ -536,6 +553,7 @@ function retry(): void {
 // view 仍显示旧任务数据 (切 task → 看到旧 A → 突然变 B 的错觉).
 watch(taskId, () => {
   if (!taskId.value) return; // R198 fix: 切走时 param 为空, 不发请求
+  replayStatus.cancel(); // R258: 旧任务的待落地回放值不带给新任务
   task.value = null;
   void loadTask();
 }, { immediate: true });
@@ -543,6 +561,7 @@ watch(taskId, () => {
 onUnmounted(() => {
   stopTimeoutTicker();
   stopStream();
+  replayStatus.dispose();
   if (silentRefreshTimer) clearTimeout(silentRefreshTimer);
   releaseResourcePolling();
   releaseFallbackPolling();
