@@ -38,7 +38,6 @@ import RightDock from '@/components/RightDock.vue';
 import ForkModal from '@/components/ForkModal.vue';
 import { restoreTask } from '@/api/tasks';
 import { createTaskStreamSubscription } from '@/composables/useTaskStream';
-import { createReplayStatusBuffer } from '@/composables/useReplayStatusBuffer';
 import {
   taskResources,
   acquireTaskResourcesPolling,
@@ -292,19 +291,32 @@ function stopTimeoutTicker(): void {
 const taskStreamSub = createTaskStreamSubscription(
   () => (taskId.value ? `/api/tasks/${taskId.value}/stream` : ''),
   (ev) => handleStreamEvent(ev),
-  () => scheduleSilentRefresh(),
+  () => {
+    void onStreamReconnect();
+    scheduleSilentRefresh();
+  },
 );
 
-/* R258: history 回放的 status_change 去抖缓冲 — 逐条 set liveStatus 会把状态
-   拉回历史轨迹走一遍 (CDP 实录 queued→running→reviewing 三连跳 = 状态栏按钮
-   「闪一下」). 回放值进缓冲只落地最后一条; 实时 status_change 到达即 cancel
-   (实时比回放新鲜). 详见 useReplayStatusBuffer.ts 头注. */
-const replayStatus = createReplayStatusBuffer({
-  currentTaskId: () => taskId.value,
-  apply: (to) => {
-    liveStatus.value = to as TaskStatus;
-  },
-});
+/* R259: 断线重连即时校准 — 回放状态一律不落地. 根因 (dao.pulu.plus CDP 实录):
+   后端连接时全量回放 DB 事件, 公网隧道 (→ pulu nginx → lanproxy) 会把回放
+   头部拆波 (382 帧实测两波到, 波间隔 >120ms), R258 的 120ms 静默去抖在波
+   间隙误判「回放结束」, 把历史中间态 running 当真状态落地 → 「待审核→运行中
+   →待审核」三连闪, 每次进页面必现. 计时窗口治不了网络分波, 校准改走 fetch:
+   重连后立即静默拉 task, DB 当前真值 ≥ 任何回放帧, 无时序猜测; 首次进页
+   liveStatus 本就来自 loadTask fetch, 同理不受回放影响. 25s
+   scheduleSilentRefresh 保留 (收尾总结 warm-up 语义不变, R232). */
+async function onStreamReconnect(): Promise<void> {
+  const targetTaskId = taskId.value;
+  if (!targetTaskId) return;
+  try {
+    const data = await get<TaskDetail>(`/api/tasks/${targetTaskId}`);
+    if (taskId.value !== targetTaskId) return; // 竞态: 响应回来时已切走
+    task.value = data;
+    liveStatus.value = data.status;
+  } catch {
+    /* 静默 — 45s 兜底轮询 / 下次重连自然校准 */
+  }
+}
 
 function startStream(): void {
   taskStreamSub.attach();
@@ -317,8 +329,6 @@ function stopStream(): void {
 function handleStreamEvent(ev: any): void {
   switch (ev?.type) {
     case 'status_change':
-      // R258: 实时事件比回放新鲜, 先丢掉待落地的回放值 (防旧覆盖新).
-      replayStatus.cancel();
       // R56-C2: 后端 status_change 事件字段是 `to`(不是 `status`),
       // 老 SPA 读 ev.status = 永远 undefined → liveStatus 卡在初始值
       // (=task.value.status, 比如 reviewing=待审核), 不会随状态变化更新.
@@ -418,17 +428,14 @@ function handleStreamEvent(ev: any): void {
       ) {
         pendingDialogs.value = [];
       }
-      /* R256: history 回放里最后一条 status_change 的 `to` 就是当前真状态 —
-         断线重连 / 后开页面时用它校准 liveStatus. 之前只消费 user_dialog_*,
-         状态只认实时 status_change 事件 → 断线窗口内翻的状态前端永远看不到
-         ("跑完了还显示运行中" 实证根因). from===to 的合成 anchor (running→
-         running, 只带 timeout_ms) 不覆盖 liveStatus 之外还有初值兜底, 无害.
-         R258: 不再逐条 set — 逐条应用会把状态拉回历史轨迹走一遍 (排队中→
-         运行中→…→待审核, 状态栏按钮肉眼可见三连闪). 改进缓冲 (replayStatus),
-         burst 静默 120ms 后只落地最后一条 (= 当前真状态, R256 校准语义保留). */
-      if (ev.event_type === 'status_change' && typeof data.to === 'string') {
-        replayStatus.record(data.to);
-      }
+      /* R256→R259: 回放的 status_change 不再落地 liveStatus. 首次进页
+         liveStatus 来自 loadTask fetch (比任何回放帧新); 断线重连的校准由
+         onStreamReconnect 即时 fetch 承担 (DB 当前真值 ≥ 任何回放帧, 无时序
+         猜测). 曾试过两条路都被公网隧道打穿: 逐条 set = 状态被拉回历史轨迹
+         三连跳 (R258 根因); R258 的 120ms 静默去抖在回放被拆波时间隙误判,
+         中间态 running 落地 = 「待审核→运行中→待审核」三连闪 (dao.pulu.plus
+         CDP 实录, 每次进页面必现). from===to 的合成 anchor (running→running,
+         只带 timeout_ms) 本就不覆盖 liveStatus, 无害. */
       break;
     }
   }
@@ -553,7 +560,6 @@ function retry(): void {
 // view 仍显示旧任务数据 (切 task → 看到旧 A → 突然变 B 的错觉).
 watch(taskId, () => {
   if (!taskId.value) return; // R198 fix: 切走时 param 为空, 不发请求
-  replayStatus.cancel(); // R258: 旧任务的待落地回放值不带给新任务
   task.value = null;
   void loadTask();
 }, { immediate: true });
@@ -561,7 +567,6 @@ watch(taskId, () => {
 onUnmounted(() => {
   stopTimeoutTicker();
   stopStream();
-  replayStatus.dispose();
   if (silentRefreshTimer) clearTimeout(silentRefreshTimer);
   releaseResourcePolling();
   releaseFallbackPolling();
