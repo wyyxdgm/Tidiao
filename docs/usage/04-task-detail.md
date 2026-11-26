@@ -267,6 +267,22 @@
 
 ---
 
+### 功能点：改状态（状态后门，2026-11-21）
+
+- **是什么**：任务详情页状态栏旁新增「改状态」按钮（生命周期操作按钮组内），可把任务手动切到**任意状态**——纯状态改写，不启动也不停止 agent 进程。适用：状态与事实脱节的任务（典型：素材容器 task 实际已完工但停在 pending）、清理僵尸状态。
+- **怎么用**：
+  1. 任务详情页状态栏点「改状态」（✏️，任何状态下都显示）。
+  2. 弹窗里下拉选目标状态（10 态可选，排除当前状态和 rejected 历史态）→ 确认即改。
+  3. 成功 toast「已切到 <目标>」；若源状态是 running / verifying，追加错误 toast 提醒「agent 进程仍在跑」。
+- **实现细节**：
+  - API：`POST /api/tasks/[id]/set-status`，body `{ status }`。测试 `src/app/api/tasks/[id]/set-status/route.test.ts`（11 例）。
+  - 与 lifecycle action 端点（start/pause/cancel…）分工：action 端点执行动作（起/停 agent），本端点纯改写。
+  - 衍生时间戳只补缺不覆盖：→ completed/failed 补 `completed_at`（若为空），→ running 补 `started_at`（若为空）；离开 queued 自动清 `queued_reason`（复用 `updateTaskStatus` 内置不变量）。
+  - 风险提示：直接改 running 任务的状态**不会**停止 agent 进程（停止走取消/暂停）——响应带 `warnings`，前端展示。
+  - rejected 是历史遗留状态，后门不放行写入（400）。
+
+---
+
 ### 功能点：任务收藏（★）
 
 - **是什么**：任务标题旁的星标按钮，点一下收藏、再点取消。收藏是**按用户**记的偏好，存在中间表 `user_favorites`，跟任务本体正交。

@@ -279,7 +279,14 @@
       "errReorderRejected": "排序失败: 服务端拒绝",
       "reordered": "已排序 {n} 条",
       "errReorder": "排序失败: {msg}",
-      "errUnknown": "未知错误"
+      "errUnknown": "未知错误",
+      "backdoorConfirmTitle": "改状态（状态后门）",
+      "backdoorConfirmRunning": "任务正在运行, 直接改状态不会停止 agent 进程 (需要停止请拖到「已取消」走取消). 确认改到「{status}」?",
+      "backdoorConfirmBtn": "改",
+      "backdoorMoved": "已直接改到 {status}（后门）",
+      "backdoorErrChangeStatus": "改状态失败: {msg}",
+      "backdoorErrNetwork": "网络异常: {msg}",
+      "backdoorErrFallback": "改状态失败"
     },
     "chat": {
       "newChatBtn": "+ 新建聊天",
@@ -600,7 +607,19 @@
       "unreasonSelf": "agent_self_resolved — agent 自决",
       "unreasonTimeout": "user_timeout — 用户超时",
       "unreasonExternal": "external_event — 外部触发",
-      "notePlaceholder": "(可选) 备注"
+      "notePlaceholder": "(可选) 备注",
+      "setStatusBtn": "改状态",
+      "setStatusBtnTitle": "改状态（后门: 直接改写, 不启停进程）",
+      "setStatusTitle": "改状态（状态后门）",
+      "setStatusHint": "状态后门: 直接改写状态, 不启动也不停止 agent 进程 (那走 启动/暂停/取消).",
+      "setStatusHintRunning": "⚠️ 任务正在运行, 改状态后 agent 进程仍在跑.",
+      "setStatusTargetDisabled": "选目标状态",
+      "setStatusConfirm": "改",
+      "setStatusPickFirst": "先选一个目标状态",
+      "setStatusDone": "已切到 {status}",
+      "setStatusErrHttp": "改状态失败 (HTTP {status})",
+      "setStatusErrNetwork": "网络异常: {msg}",
+      "setStatusErrFallback": "改状态失败"
     },
     "dock": {
       "panelDetails": "详情",

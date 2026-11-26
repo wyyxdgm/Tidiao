@@ -14,8 +14,9 @@
    - DRAG_ACTION 复刻 master src/lib/constants.ts:209-223 getStatusDragAction,
      inline; null = 非法 transition → toast 拒 drop, 不发请求.
    - dequeue/await/unawait 需要 body (reason), 其它走空 body. */
-import { computed, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { post, HttpError } from '@/api/http';
+import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import { useI18n } from 'vue-i18n';
 import { formatShortDateTime } from '@/lib/datetime';
 import { sortTasksForKanban } from './sort-tasks';
@@ -326,11 +327,9 @@ async function onColDrop(e: DragEvent, targetCol: TaskStatus): Promise<void> {
   }
 
   const action = DRAG_ACTION[fromStatus]?.[targetCol] ?? null;
+  // action 未命中 → 状态后门直改 (2026-11-21: 任意状态可拖, 不再拒 drop).
   if (!action) {
-    toast.error(t('tasks.kanban.errIllegalTransition', {
-      from: statusLabel(fromStatus),
-      to: statusLabel(targetCol),
-    }));
+    await backdoorSetStatus(draggedId, fromStatus, targetCol);
     return;
   }
 
@@ -354,6 +353,58 @@ async function onColDrop(e: DragEvent, targetCol: TaskStatus): Promise<void> {
     } else {
       toast.error(t('tasks.kanban.errChangeStatusFallback'));
     }
+  } finally {
+    inFlightAction.value = null;
+  }
+}
+
+/* 状态后门 (2026-11-21): DRAG_ACTION 未命中的跨列拖拽 → POST /set-status 直改.
+   纯状态改写, 不启停 agent 进程; running/verifying 源先确认 (进程仍在跑).
+   同后端 set-status route 口径: rejected 历史态不出现在映射里自然走不到. */
+interface BackdoorPending { taskId: string; target: TaskStatus; }
+const backdoorConfirm = reactive<{
+  open: boolean; message: string; pending: BackdoorPending | null;
+}>({ open: false, message: '', pending: null });
+
+function onBackdoorConfirm(): void {
+  const p = backdoorConfirm.pending;
+  backdoorConfirm.open = false;
+  backdoorConfirm.pending = null;
+  if (p) void doBackdoorSetStatus(p.taskId, p.target);
+}
+function onBackdoorCancel(): void {
+  backdoorConfirm.open = false;
+  backdoorConfirm.pending = null;
+}
+
+async function backdoorSetStatus(
+  taskId: string,
+  fromStatus: TaskStatus,
+  targetStatus: TaskStatus,
+): Promise<void> {
+  if (fromStatus === 'running' || fromStatus === 'verifying') {
+    backdoorConfirm.message = t('tasks.kanban.backdoorConfirmRunning', { status: statusLabel(targetStatus) });
+    backdoorConfirm.pending = { taskId, target: targetStatus };
+    backdoorConfirm.open = true;
+    return;
+  }
+  await doBackdoorSetStatus(taskId, targetStatus);
+}
+
+async function doBackdoorSetStatus(taskId: string, targetStatus: TaskStatus): Promise<void> {
+  inFlightAction.value = `${taskId}:set-status`;
+  try {
+    const res = await post<{ warnings?: string[] }>(
+      `/api/tasks/${taskId}/set-status`,
+      { status: targetStatus },
+    );
+    toast.success(t('tasks.kanban.backdoorMoved', { status: statusLabel(targetStatus) }));
+    for (const w of res?.warnings ?? []) toast.error(w);
+    emit('updated', taskId, targetStatus);
+  } catch (err: unknown) {
+    if (err instanceof HttpError) toast.error(t('tasks.kanban.backdoorErrChangeStatus', { msg: err.message || `HTTP ${err.status}` }));
+    else if (err instanceof Error) toast.error(t('tasks.kanban.backdoorErrNetwork', { msg: err.message }));
+    else toast.error(t('tasks.kanban.backdoorErrFallback'));
   } finally {
     inFlightAction.value = null;
   }
@@ -510,6 +561,18 @@ async function handleSameColReorder(
         </div>
       </section>
     </div>
+
+    <!-- 状态后门确认 — running/verifying 源拖到无 action 列时弹 (R64: 不用原生 confirm). -->
+    <ConfirmDialog
+      :open="backdoorConfirm.open"
+      :title="t('tasks.kanban.backdoorConfirmTitle')"
+      :message="backdoorConfirm.message"
+      :confirm-text="t('tasks.kanban.backdoorConfirmBtn')"
+      :cancel-text="t('common.cancel')"
+      type="info"
+      @confirm="onBackdoorConfirm"
+      @cancel="onBackdoorCancel"
+    />
   </div>
 </template>
 

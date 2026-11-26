@@ -41,7 +41,16 @@ import IconSvg from '@/components/IconSvg.vue';
 import { useToast } from '@/composables/useToast';
 import { confirmTextFromLabel } from '@/lib/confirm-label';
 import { api, del, isHttpError } from '@/api/http';
-import { unsetAwaitingReview } from '@/api/tasks';
+import { unsetAwaitingReview, statusLabel as sharedStatusLabel } from '@/api/tasks';
+import Select from '@/components/Select.vue';
+import type { SelectOption } from '@/components/Select.vue';
+
+/** 状态后门可选目标 — 10 态 (排除 rejected 历史遗留 + 当前状态在弹窗里动态排除).
+    与后端 set-status route SETTABLE_STATUSES 同口径. */
+const SET_STATUS_TARGETS: TaskStatus[] = [
+  'pending', 'queued', 'running', 'paused', 'reviewing',
+  'verifying', 'await_user', 'completed', 'failed', 'cancelled',
+];
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -98,7 +107,9 @@ type ActionKey =
   | 'unawait'
   | 'delete'
   /** R52.9 (B251): sentry key, 不走 API, 走父级弹 ResumeModal. */
-  | '__resume';
+  | '__resume'
+  /** 状态后门 (2026-11-21): 走 POST /api/tasks/[id]/set-status, 弹窗式. */
+  | 'set-status';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -234,6 +245,11 @@ const unawaitOpen = ref<boolean>(false);
 const unawaitReason = ref<'agent_self_resolved' | 'user_timeout' | 'external_event'>('agent_self_resolved');
 const unawaitNote = ref<string>('');
 
+/* 状态后门弹窗 (set-status): 手动把任务切到任意状态, 纯改写不启停进程.
+   适用: 状态与事实脱节 (容器 task 已完工仍 pending) / 清理僵尸状态. */
+const setStatusOpen = ref<boolean>(false);
+const setStatusTarget = ref<string | null>(null);
+
 const toast = useToast();
 const { t } = useI18n();
 
@@ -248,6 +264,19 @@ const actions = computed<ActionDef[]>(() => actionsFor(props.status));
 const showDelete = computed<boolean>(() =>
   canDeleteTask(props.status, props.deletedAt),
 );
+
+/* 状态后门: 目标状态下拉排除当前状态; running/verifying 源要提示不杀进程. */
+const setStatusOptions = computed<SelectOption[]>(() =>
+  SET_STATUS_TARGETS.filter((s) => s !== props.status)
+    .map((s) => ({ value: s, label: `${sharedStatusLabel(s)} (${s})` })),
+);
+const setStatusHint = computed<string>(() => {
+  const base = t('tasks.lifecycle.setStatusHint');
+  if (props.status === 'running' || props.status === 'verifying') {
+    return `${base} ${t('tasks.lifecycle.setStatusHintRunning')}`;
+  }
+  return base;
+});
 
 /* ------------------------------------------------------------------ */
 /*  Dispatch                                                           */
@@ -360,6 +389,45 @@ function onCancelUnawait(): void {
   unawaitOpen.value = false;
 }
 
+/* 状态后门: 打开弹窗 → 选目标状态 → 确认 → POST set-status → emit changed. */
+function openSetStatus(): void {
+  setStatusTarget.value = null;
+  setStatusOpen.value = true;
+}
+
+async function onConfirmSetStatus(): Promise<void> {
+  if (!setStatusTarget.value) {
+    toast.error(t('tasks.lifecycle.setStatusPickFirst'));
+    return;
+  }
+  const target = setStatusTarget.value as TaskStatus;
+  setStatusOpen.value = false;
+  actionLoading.value = 'set-status';
+  try {
+    const res = await api<{ ok?: boolean; warnings?: string[] }>(
+      `/api/tasks/${props.taskId}/set-status`,
+      { method: 'POST', body: JSON.stringify({ status: target }) },
+    );
+    toast.success(t('tasks.lifecycle.setStatusDone', { status: sharedStatusLabel(target) || target }));
+    for (const w of res.warnings ?? []) toast.error(w);
+    emit('changed', target);
+  } catch (e: unknown) {
+    if (isHttpError(e)) {
+      toast.error(e.message || t('tasks.lifecycle.setStatusErrHttp', { status: e.status }));
+    } else if (e instanceof Error) {
+      toast.error(t('tasks.lifecycle.setStatusErrNetwork', { msg: e.message }));
+    } else {
+      toast.error(t('tasks.lifecycle.setStatusErrFallback'));
+    }
+  } finally {
+    actionLoading.value = null;
+  }
+}
+
+function onCancelSetStatus(): void {
+  setStatusOpen.value = false;
+}
+
 /** 实际执行 action: 设 loading → 调 API → toast 反馈 → emit('changed'). */
 async function runAction(action: ActionDef): Promise<void> {
   actionLoading.value = action.key;
@@ -424,6 +492,17 @@ async function runActionByKey(key: ActionKey, body: Record<string, unknown>): Pr
     </div>
 
     <!-- 删除按钮 — canDeleteTask 判定, 走 ConfirmDialog (R6). -->
+    <!-- 状态后门 — 任何状态可点, 弹窗选目标状态直改 (纯改写不启停进程). -->
+    <Button
+      variant="ghost"
+      size="mini"
+      :loading="actionLoading === 'set-status'"
+      :disabled="actionLoading !== null && actionLoading !== 'set-status'"
+      :title="t('tasks.lifecycle.setStatusBtnTitle')"
+      @click="openSetStatus"
+    >
+      <span class="lca-icon"><IconSvg name="refresh" /></span><span class="lca-label">{{ t('tasks.lifecycle.setStatusBtn') }}</span>
+    </Button>
     <Button
       v-if="showDelete"
       variant="danger"
@@ -525,6 +604,28 @@ async function runActionByKey(key: ActionKey, body: Record<string, unknown>): Pr
     </ConfirmDialog>
 
     <!-- cancel / delete 关键操作 ConfirmDialog -->
+    <!-- 状态后门弹窗 — 选目标状态直改 (POST /api/tasks/[id]/set-status). -->
+    <ConfirmDialog
+      :open="setStatusOpen"
+      :title="t('tasks.lifecycle.setStatusTitle')"
+      :message="setStatusHint"
+      :confirm-text="t('tasks.lifecycle.setStatusConfirm')"
+      :cancel-text="t('common.cancel')"
+      type="info"
+      @confirm="onConfirmSetStatus"
+      @cancel="onCancelSetStatus"
+    >
+      <template #default>
+        <div class="lca-dialog-body">
+          <Select
+            v-model="setStatusTarget"
+            :options="setStatusOptions"
+            :placeholder="t('tasks.lifecycle.setStatusTargetDisabled')"
+          />
+        </div>
+      </template>
+    </ConfirmDialog>
+
     <ConfirmDialog
       :open="confirm.open"
       :title="confirm.title"

@@ -279,7 +279,14 @@
       "errReorderRejected": "Reorder failed: rejected by server",
       "reordered": "Reordered {n} tasks",
       "errReorder": "Reorder failed: {msg}",
-      "errUnknown": "Unknown error"
+      "errUnknown": "Unknown error",
+      "backdoorConfirmTitle": "Set status (state backdoor)",
+      "backdoorConfirmRunning": "The task is running — changing the status will NOT stop the agent process (to stop it, drag to \"Cancelled\"). Change to \"{status}\"?",
+      "backdoorConfirmBtn": "Change",
+      "backdoorMoved": "Set to {status} (backdoor)",
+      "backdoorErrChangeStatus": "Failed to set status: {msg}",
+      "backdoorErrNetwork": "Network error: {msg}",
+      "backdoorErrFallback": "Failed to set status"
     },
     "chat": {
       "newChatBtn": "+ New chat",
@@ -600,7 +607,19 @@
       "unreasonSelf": "agent_self_resolved — agent resolved it",
       "unreasonTimeout": "user_timeout — user timed out",
       "unreasonExternal": "external_event — external trigger",
-      "notePlaceholder": "(optional) note"
+      "notePlaceholder": "(optional) note",
+      "setStatusBtn": "Set status",
+      "setStatusBtnTitle": "Set status (backdoor: rewrite only — does not start/stop the process)",
+      "setStatusTitle": "Set status (state backdoor)",
+      "setStatusHint": "Backdoor: rewrites the status directly; it neither starts nor stops the agent process (use Start / Pause / Cancel for that).",
+      "setStatusHintRunning": "⚠️ The task is running — the agent process keeps running after the status change.",
+      "setStatusTargetDisabled": "Pick a target status",
+      "setStatusConfirm": "Change",
+      "setStatusPickFirst": "Pick a target status first",
+      "setStatusDone": "Switched to {status}",
+      "setStatusErrHttp": "Failed to set status (HTTP {status})",
+      "setStatusErrNetwork": "Network error: {msg}",
+      "setStatusErrFallback": "Failed to set status"
     },
     "dock": {
       "panelDetails": "Details",
