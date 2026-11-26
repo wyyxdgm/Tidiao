@@ -9,6 +9,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { patch, post, del, HttpError } from '@/api/http';
+import { copyToClipboard } from '@/lib/clipboard';
 import { parseAwaitingMarkers } from '@/lib/awaiting-markers';
 import QueuedReasonHint from './QueuedReasonHint.vue';
 import TaskMetaRow from './TaskMetaRow.vue';
@@ -193,8 +194,34 @@ async function copyId(): Promise<void> {
   }
 }
 
+/* R261: 复制任务链接 — 面包屑右侧括号短哈希 (项目/版本 ID) 变可点按钮,
+   点击复制当前任务完整 URL. SPA 是 hash 路由, 链接形如
+   https://<host>/#/tasks/<taskId>; 取 location.href 的 '#' 前段拼路由,
+   跨环境 (dao / dev.dao / localhost) 都成立. 复用 copyToClipboard
+   (带 HTTP 内网 execCommand 降级, 比 ⧉ 按钮的 navigator.clipboard 直写稳). */
+const linkCopied = ref<boolean>(false);
+let linkCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const taskLink = computed<string>(
+  () => `${window.location.href.split('#')[0]}#/tasks/${props.taskId}`,
+);
+
+async function copyLink(): Promise<void> {
+  try {
+    await copyToClipboard(taskLink.value);
+    linkCopied.value = true;
+    if (linkCopyTimer) clearTimeout(linkCopyTimer);
+    linkCopyTimer = setTimeout(() => {
+      linkCopied.value = false;
+    }, 1500);
+  } catch {
+    toast.error(t('tasks.header.copyLinkFailed'));
+  }
+}
+
 onUnmounted(() => {
   if (copyTimer) clearTimeout(copyTimer);
+  if (linkCopyTimer) clearTimeout(linkCopyTimer);
 });
 
 /* ------------------------------------------------------------------ */
@@ -286,7 +313,8 @@ watch(
     <!-- Breadcrumb — R56-B9: 镜像 master task-header.tsx:303-319. 顶层
          不再写固定「项目」字眼 (R59 后续): 直接进入 project/version 链,
          任务没挂项目/版本时走「其他任务」兜底. 右侧拼 (projectId…/versionId…)
-         短哈希 (前 8 位 + 省略号), 与 Next.js page.tsx 同款. -->
+         短哈希 (前 8 位 + 省略号), 与 Next.js page.tsx 同款.
+         R261: 短哈希变可点按钮 — 点击复制任务完整链接 (#/tasks/<id>). -->
     <nav class="breadcrumb">
       <router-link
         v-if="projectId"
@@ -300,9 +328,14 @@ watch(
         class="breadcrumb-link"
       >{{ versionName }}</router-link>
       <span v-if="!projectId" class="breadcrumb-current">{{ t('tasks.header.otherTasks') }}</span>
-      <span v-if="projectId" class="breadcrumb-hash">
-        ({{ projectId.slice(0, 8) }}…<template v-if="versionId">/{{ versionId.slice(0, 8) }}…</template>)
-      </span>
+      <button
+        v-if="projectId"
+        type="button"
+        class="breadcrumb-hash"
+        :class="{ copied: linkCopied }"
+        :title="t('tasks.header.copyLinkTitle')"
+        @click="copyLink"
+      >{{ linkCopied ? t('tasks.header.linkCopied') : `(${projectId.slice(0, 8)}…${versionId ? `/${versionId.slice(0, 8)}…` : ''})` }}</button>
     </nav>
 
     <!-- Title row -->
@@ -473,10 +506,26 @@ watch(
   color: var(--color-text);
   font-weight: 500;
 }
+/* R261: 括号短哈希 = 复制任务链接入口 — button 重置原生样式, hover 提亮
+   提示可点; 复制成功短暂变绿 + 「✓ 链接已复制」. */
 .breadcrumb-hash {
   font-size: 11px;
   color: var(--color-text-muted);
   opacity: 0.7;
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.breadcrumb-hash:hover {
+  opacity: 1;
+  color: var(--color-primary, #2563eb);
+}
+.breadcrumb-hash.copied {
+  opacity: 1;
+  color: var(--tw-emerald-600, #059669);
 }
 
 .title-row {

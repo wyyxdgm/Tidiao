@@ -296,6 +296,18 @@
 
 ---
 
+### 功能点：复制任务链接（面包屑短哈希，R261）
+
+- **是什么**：详情页顶部面包屑右侧的括号短哈希区（`项目名 › 版本名 (xxxxxxxx…/xxxxxxxx…)`），点一下复制**当前任务的完整链接**（形如 `https://<host>/#/tasks/<taskId>`）。此前只有标题旁 ⧉ 按钮（复制纯任务 ID），没有复制链接的入口。
+- **怎么用**：
+  - 鼠标悬停短哈希 → 提亮 + title 提示「点击复制任务链接」；点击 → 短暂显示「✓ 链接已复制」变绿，1.5s 后还原。
+- **注意**：
+  - 链接取 `location.href` 的 `#` 前段拼 `#/tasks/<id>`，SPA 是 hash 路由，跨环境（dao / dev.dao / localhost）都成立。
+  - 复制走 `copyToClipboard`（`spa/src/lib/clipboard.ts`），HTTP 内网 IP 下自动降级 textarea + execCommand（比 ⧉ 按钮的 `navigator.clipboard` 直写稳）。
+  - 实现位置：`spa/src/components/TaskHeader.vue`（面包屑只有挂了项目/版本才渲染短哈希按钮；「其他任务」兜底视图没有此入口）。
+
+---
+
 ### 功能点：右侧面板区
 
 - **是什么**：可折叠的右侧面板区，包含四个标签页，支持独立折叠和整体收起，面板宽度可拖拽调整。
