@@ -161,6 +161,12 @@ if [[ ${#PATH_PARTS[@]} -eq 0 ]]; then
   echo "❌ 缺路径 (例: /api/tasks/<uuid>)" >&2; exit 1
 fi
 REQ_PATH="${PATH_PARTS[0]}"
+# URL 拼接兜底: BASE_URL 不带尾斜杠 + REQ_PATH 不带首斜杠 = 13000projects 这类拼接事故,
+# 统一在 join 前归一 (2026-11-26 实证 `ao query projects` 撞过)
+[[ "$REQ_PATH" != /* ]] && REQ_PATH="/$REQ_PATH"
+# 裸名词快捷方式归一到 API: `ao query projects` = /api/projects; SPA 页面路由 (/projects) 不是 API,
+# 不归一会拿到 307 HTML 页 (同日实证)。显式写 /api/... 的不受影响
+[[ "$REQ_PATH" != /api/* && "$REQ_PATH" != /api ]] && REQ_PATH="/api$REQ_PATH"
 
 # token 来源优先级: 平台注入 AO_TOKEN > 本地缓存 > 密码重登
 # 线上 agent (buildEnv 注入 env.AO_TOKEN = issueSwitchToken(userId)) 直接用,
@@ -187,6 +193,6 @@ BODY="${RAW%$'\n'*}"
 printf '%s' "$BODY"
 if [[ ! "$CODE" =~ ^2[0-9][0-9]$ ]]; then
   echo "❌ HTTP $CODE  $METHOD $REQ_PATH" >&2
-  [[ -n "$BODY" ]] && echo "   $BODY" >&2
+  [[ -n "$BODY" ]] && echo "   ${BODY:0:200}$([[ ${#BODY} -gt 200 ]] && echo ' …(已截断)')" >&2
   exit 1
 fi
