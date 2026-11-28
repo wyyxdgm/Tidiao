@@ -1097,15 +1097,18 @@ const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean 
     //     决定 version 是「弱同步」(当前手动 diff 行为) 还是「强同步」(sheet
     //     作为需求列表物理存储). 配了 feishu_url 的 version 才能开 strong;
     //     不配的只能是 manual (无外部源), UI 层不暴露 manual 选项.
-    //   - requirements.drop_reason TEXT
-    //     标记软删的来源. NULL=未弃用, 'manual'=damo 主动删,
-    //     'source_deleted'=飞书行被删, 'source_empty'=飞书行内容清空.
-    //     不影响 status (status 仍由 task 链路驱动, drop 只是来源标记).
-    //     ALTER TABLE ADD COLUMN. 现有行两列均为 NULL, 行为零变化.
+    //   - requirements.drop_reason TEXT —— ⚠️ 历史坑 (2026-11-29 修): 原本这里同时
+    //     ALTER requirements 加 drop_reason, 但 requirements 表到 v64 才 CREATE
+    //     (v42 旧表在 v63 已 DROP). fresh 库顺序跑到本条时表不存在 → ALTER 报
+    //     no such table → 下次启动 versions 列已存在走 idempotent 路径误标 applied
+    //     → drop_reason 永久缺失 (fresh 复现实证; 真库也中招: v63 DROP + v64 重建
+    //     时把 v45 加的列一起丢了). 修法三件套:
+    //       a) 本条只动 versions;
+    //       b) v64 的 CREATE TABLE 直接带上 drop_reason (fresh 路径);
+    //       c) v535 兜底 ALTER, 给已中招的存量库补列 (列已存在时走 idempotent 跳过).
     version: 45,
     sql: `
       ALTER TABLE versions ADD COLUMN sync_strategy TEXT NOT NULL DEFAULT 'weak';
-      ALTER TABLE requirements ADD COLUMN drop_reason TEXT;
     `,
   },
   {
@@ -1631,6 +1634,9 @@ const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean 
     //   - 索引: (project_id, status) 列表高频; (owner_id) 多租户隔离.
     //   - tasks (requirement_id, status) 复合索引 加速森林 API.
     //   - tasks 表已有的 awaiting_owner_review/awaiting_markers 列保留 (v56/v61 不动).
+    //   - drop_reason 列 (v45 语义, 软删来源标记) 直接建在表里: v45 那条对
+    //     requirements 的 ALTER 在 fresh 库跑到本条时表还不存在, 永远加不上
+    //     (详见 v45 注释). 存量库由 v535 兜底补列.
     version: 64,
     sql: `
       CREATE TABLE requirements (
@@ -1644,6 +1650,7 @@ const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean 
         owner_id TEXT REFERENCES users(id),
         tags TEXT,
         source TEXT NOT NULL DEFAULT 'in_app' CHECK(source = 'in_app'),
+        drop_reason TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
@@ -2878,7 +2885,30 @@ const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean 
       ALTER TABLE tasks ADD COLUMN scheduled_run_at TEXT;
     `,
   },
+  // v535 (2026-11-29): requirements.drop_reason 兜底补列 —— 存量库修复.
+  //   背景: v45 原本在这里段之外提前 ALTER requirements 加 drop_reason, 但
+  //   requirements 到 v64 才 CREATE → fresh 库加不上 (见 v45 注释); 真库也中招,
+  //   因为 v63 DROP + v64 重建时把 v45 加过的列一起丢了, 而 v45 已标 applied
+  //   不会再跑. 结果: 任何写 drop_reason 的功能 (飞书强同步/软删来源标记) 在
+  //   存量库报 no such column.
+  //   这里统一补列:
+  //     - 存量库 (缺列) → 真正加上, 一次性修复;
+  //     - fresh 库 (v64 已带列) → 报 duplicate column, 走 idempotent catch 跳过
+  //       (仅启动时一条 warn, 之后 _migrations 已记录不再进这里);
+  //   不标 transactional → 失败走 idempotent catch, 不中断后续迁移, 也不向上抛.
+  //   号段说明: 534 有意留空 —— ao-dev 同源仓的 v534 是 sandbox_state, 预留
+  //   移植位, 避免两仓同号撞车 (v130/v132 教训).
+  {
+    version: 535,
+    sql: `
+      ALTER TABLE requirements ADD COLUMN drop_reason TEXT;
+    `,
+  },
 ];
+
+// 迁移期 busy_timeout 上限 (ms): 多进程同时抢同一个 fresh 库时, 赢家可能一口气跑
+// 上百条迁移, 默认 5s 等锁会 SQLITE_BUSY 崩溃; 60s 足够任何一次完整迁移跑完.
+const MIGRATION_BUSY_TIMEOUT_MS = 60_000;
 
 function runIncrementalMigrations(db: Database.Database): void {
   // Create migration tracking table
@@ -2893,46 +2923,102 @@ function runIncrementalMigrations(db: Database.Database): void {
     (db.prepare("SELECT version FROM _migrations").all() as Array<{ version: number }>).map((r) => r.version)
   );
 
-  for (const migration of MIGRATIONS) {
-    // Skip placeholder entries (e.g. v42 占位) without version/sql. v42 intentionally
-    // omitted the schema (replaced by v63 DROP + v64 rebuild) but its empty body
-    // would otherwise abort the loop via `db.exec(undefined)` and silently block
-    // every later migration from applying.
-    if (typeof migration.version !== "number" || typeof migration.sql !== "string") {
-      continue;
-    }
-    if (!applied.has(migration.version)) {
-      try {
-        if (migration.transactional) {
-          db.transaction(() => db.exec(migration.sql))();
-        } else {
-          db.exec(migration.sql);
-        }
-        db.prepare("INSERT INTO _migrations (version) VALUES (?)").run(migration.version);
-        console.log(`[DB] Applied migration v${migration.version}`);
-      } catch (err) {
-        if (migration.transactional) throw err;
-        const msg = (err as Error).message;
-        // 分类错误:
-        //   - idempotent: 列已存在 / 表已存在 / 索引已存在 — schema 已在历史某时间点
-        //     应用过, 标 applied + skip, 不重试.
-        //   - 真错: 语法 / FK 违反 / 其他运行时错 — schema 没应用, **不**写 _migrations,
-        //     下次启动重试, 并 console.error 大声报警.
-        //
-        // 历史教训 (docs/deploy/2026-08-21.md:601 + 2026-09-08 v132 hotfix):
-        //   旧 catch 路径无差别 INSERT OR IGNORE, 导致 v130/v132 在历史号段撞车
-        //   时 schema 没应用却被标记 applied, 永久性分裂, INSERT 时才炸 (HTTP 500).
-        const idempotent = /duplicate column|already exists/i.test(msg);
-        if (idempotent) {
-          console.warn(`[DB] Migration v${migration.version} skipped (idempotent: ${msg})`);
-          db.prepare("INSERT OR IGNORE INTO _migrations (version) VALUES (?)").run(migration.version);
-        } else {
-          console.error(`[DB] Migration v${migration.version} FAILED — schema NOT applied, will retry on next boot`);
-          console.error(`     ${msg}`);
-          // 不写 _migrations, 下次启动重跑这条 migration (apply set 仍是原状).
+  // 并发容错辅助 (2026-11-29): 两个进程同时对同一个 fresh 库 migrate 时, 双方都可能
+  // 通过上面的 applied 快照检查 → 败者在 INSERT _migrations 时崩
+  // `UNIQUE constraint failed: _migrations.version` (ao-dev 同源码实测).
+  //   - markApplied 用 INSERT OR IGNORE: 撞车时败者静默让位, 不崩.
+  //   - isApplied 逐条重读: applied 快照是启动时一次性的, 逐条重读缩小窗口
+  //     (transactional 迁移把重读 + exec + 标记绑进同一事务, 直接消除窗口).
+  const markApplied = db.prepare("INSERT OR IGNORE INTO _migrations (version) VALUES (?)");
+  const isApplied = (version: number): boolean =>
+    !!db.prepare("SELECT 1 FROM _migrations WHERE version = ?").get(version);
+
+  // 并发容错 (2026-11-29): 抢同一 fresh 库的另一个进程可能一口气跑上百条迁移,
+  // 默认 busy_timeout 只有 5s, 败者在事务分支拿锁超时报 SQLITE_BUSY 直接崩
+  // (双进程实测第 3 轮命中). 迁移期临时抬高到 60s, 跑完恢复原值 —— 单进程行为不变.
+  const prevBusyTimeout = db.pragma("busy_timeout", { simple: true }) as number;
+  db.pragma(`busy_timeout = ${MIGRATION_BUSY_TIMEOUT_MS}`);
+
+  try {
+    for (const migration of MIGRATIONS) {
+      // Skip placeholder entries (e.g. v42 占位) without version/sql. v42 intentionally
+      // omitted the schema (replaced by v63 DROP + v64 rebuild) but its empty body
+      // would otherwise abort the loop via `db.exec(undefined)` and silently block
+      // every later migration from applying.
+      if (typeof migration.version !== "number" || typeof migration.sql !== "string") {
+        continue;
+      }
+      if (!applied.has(migration.version)) {
+        try {
+          let appliedHere = true;
+          if (migration.transactional) {
+            // 事务分支: 重读 + 执行 + 标记绑进同一事务. better-sqlite3 事务从第一条
+            // 写语句起持有写锁直到 COMMIT, 并发赢家提交后败者重读即命中 → 跳过.
+            // ⚠️ 必须 .immediate() (BEGIN IMMEDIATE): 默认 deferred 事务先跑
+            //   isApplied 的 SELECT 拿到读快照, 再写时要「读升级写」, 此时若另一进程
+            //   已提交, SQLite 不走 busy handler 直接 SQLITE_BUSY (抬 busy_timeout
+            //   也没用, 双进程实测命中). IMMEDIATE 一开始就拿写锁, 等锁走正常
+            //   busy_timeout, 不再有升级冲突.
+            db.transaction(() => {
+              if (isApplied(migration.version)) {
+                appliedHere = false;
+                return;
+              }
+              db.exec(migration.sql);
+              markApplied.run(migration.version);
+            }).immediate();
+          } else {
+            // 非事务分支 (逐语句自动提交, 无法与 INSERT 绑同一事务): 先重读缩小窗口,
+            // 再靠 INSERT OR IGNORE 的 changes 兜住最后一刻的撞车.
+            if (isApplied(migration.version)) {
+              appliedHere = false;
+            } else {
+              db.exec(migration.sql);
+              appliedHere = markApplied.run(migration.version).changes > 0;
+            }
+          }
+          if (appliedHere) {
+            console.log(`[DB] Applied migration v${migration.version}`);
+          } else {
+            console.log(`[DB] Migration v${migration.version} already applied by another process, skip`);
+          }
+        } catch (err) {
+          if (migration.transactional) {
+            // 事务分支的并发败者: 赢家已提交这条迁移 (本进程事务已被 better-sqlite3
+            // 回滚, 无半成品) → 幂等跳过, 不向上抛 (旧行为直接 throw, 败者启动即崩).
+            // 前提是 _migrations 里查得到这条 —— 拿不到赢家的提交记录就维持旧行为大
+            // 声报警, 不学 v130/v132 撞车时「没应用也标 applied」的坑.
+            const msg = (err as Error).message;
+            if (/duplicate column|already exists|database is locked/i.test(msg) && isApplied(migration.version)) {
+              console.warn(`[DB] Migration v${migration.version} applied by another process, skip (${msg})`);
+              continue;
+            }
+            throw err;
+          }
+          const msg = (err as Error).message;
+          // 分类错误:
+          //   - idempotent: 列已存在 / 表已存在 / 索引已存在 — schema 已在历史某时间点
+          //     应用过, 标 applied + skip, 不重试.
+          //   - 真错: 语法 / FK 违反 / 其他运行时错 — schema 没应用, **不**写 _migrations,
+          //     下次启动重试, 并 console.error 大声报警.
+          //
+          // 历史教训 (docs/deploy/2026-08-21.md:601 + 2026-09-08 v132 hotfix):
+          //   旧 catch 路径无差别 INSERT OR IGNORE, 导致 v130/v132 在历史号段撞车
+          //   时 schema 没应用却被标记 applied, 永久性分裂, INSERT 时才炸 (HTTP 500).
+          const idempotent = /duplicate column|already exists/i.test(msg);
+          if (idempotent) {
+            console.warn(`[DB] Migration v${migration.version} skipped (idempotent: ${msg})`);
+            markApplied.run(migration.version);
+          } else {
+            console.error(`[DB] Migration v${migration.version} FAILED — schema NOT applied, will retry on next boot`);
+            console.error(`     ${msg}`);
+            // 不写 _migrations, 下次启动重跑这条 migration (apply set 仍是原状).
+          }
         }
       }
     }
+  } finally {
+    db.pragma(`busy_timeout = ${prevBusyTimeout}`);
   }
 }
 
