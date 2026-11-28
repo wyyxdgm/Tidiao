@@ -17,11 +17,18 @@ import { getDb, closeDb } from "@/lib/db/index";
 import { createProject } from "@/lib/db/projects";
 import { createTask, getTaskById } from "@/lib/db/tasks";
 
+// cascadeCancelDependents 用 vi.hoisted 提到 mock 工厂外 — route 改成 cancelled
+// 时必须调它 (级联取消未启动 dependents), 这里桩化并断言调用.
+const { cascadeCancelDependents } = vi.hoisted(() => ({
+  cascadeCancelDependents: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("@/lib/runtime/agent-runtime", () => ({
   getRuntime: () => ({
     createTask,
     startTask: () => {},
     emitEvent: () => {},
+    cascadeCancelDependents,
   }),
 }));
 
@@ -34,6 +41,7 @@ beforeEach(() => {
   process.env.ORCHESTRATOR_DB_PATH = path.join(tmpDir, "test.db");
   closeDb();
   getDb();
+  cascadeCancelDependents.mockClear();
 
   ownerId = uuidv4();
   getDb()
@@ -136,6 +144,24 @@ describe("set-status 状态后门", () => {
     const t = createTask({ project_id: projectId, title: "t6", prompt: "x", ownerId });
     const res = await post(t.id, { status: "hacked" });
     expect(res.status).toBe(400);
+  });
+
+  // 级联: → cancelled 必须触发 dependents 级联取消 (AgentRuntime 侧语义由
+  //   cancel-cascade-dependents.test.ts 覆盖, 这里钉 route 层的触发契约).
+  it("→ cancelled 触发级联取消 dependents (manual source)", async () => {
+    const t = createTask({ project_id: projectId, title: "t-cancel", prompt: "x" });
+    const res = await post(t.id, { status: "cancelled" });
+    expect(res.status).toBe(200);
+    expect(cascadeCancelDependents).toHaveBeenCalledTimes(1);
+    expect(cascadeCancelDependents).toHaveBeenCalledWith(t.id, "manual");
+  });
+
+  it("非 cancelled 状态不触发级联", async () => {
+    const t = createTask({ project_id: projectId, title: "t-nocascade", prompt: "x" });
+    await post(t.id, { status: "completed" });
+    await post(createTask({ project_id: projectId, title: "t-nocascade2", prompt: "x" }).id, { status: "failed" });
+    await post(createTask({ project_id: projectId, title: "t-nocascade3", prompt: "x" }).id, { status: "running" });
+    expect(cascadeCancelDependents).not.toHaveBeenCalled();
   });
 
   it("rejected 不在后门白名单", async () => {

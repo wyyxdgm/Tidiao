@@ -625,9 +625,14 @@ export class AgentRuntime {
   }
 
   // Cancel a task
+  // opts.cascade: 取消后是否级联取消依赖它的未启动任务 (默认级联; 级联内部
+  //   递归调用时传 false, 闭包已在 collectCascadeCancelTargets 一次收齐, 不重复遍历).
+  // opts.reason: 写进 status_change 事件落 events 表 (timeline 可见「为什么被取消」),
+  //   口径同 types.ts StatusChangeEvent.reason (如 v531 queued_reason 的人话串风格).
   async cancelTask(
     taskId: string,
     source: "manual" | "auto" = "manual",
+    opts: { reason?: string; cascade?: boolean } = {},
   ): Promise<void> {
     // Clear timeout timer
     const timer = this.timeoutTimers.get(taskId);
@@ -710,7 +715,91 @@ export class AgentRuntime {
       from: task.status,
       to: "cancelled",
       source,
+      ...(opts.reason !== undefined && { reason: opts.reason }),
     });
+    // 级联: 依赖本任务的未启动任务 (pending/queued) 永远等不到上游 completed
+    //   (areDependenciesMet 只认 completed), 留在板上就是 DAG 僵尸. 一并取消.
+    if (opts.cascade !== false) {
+      await this.cascadeCancelDependents(taskId, source);
+    }
+  }
+
+  // 功能: 收集以 rootId 为上游、级联取消会波及的任务 (BFS 递归闭包). 每项带
+  //   via = 刚被取消的直接上游, reason 要指名是哪个上游没了.
+  // 范围: 只有 pending/queued 的 dependent 会被取消 —— paused 用户可能想手动
+  //   处理 (不动), reviewing/verifying/await_user/终态 (completed/failed/
+  //   cancelled/rejected) 不动.
+  // 菱形不连坐: dependent 若还有别的「活上游」(未被本次级联取消、也没取消/
+  //   完成/删除), 不取消它 —— 它还能等那个上游完成而启动 (例: C 依赖 A+B,
+  //   cancel A 时 B 还活着, C 不动; A+B 都取消 C 才级联). 也因此只沿「真的
+  //   被取消」的节点向下传播, 未取消节点的下游不连坐.
+  // 防环: depends_on 建链时 detectDependencyCycle 已挡环, 这里 cancelledIds
+  //   兼作 visited Set 兜底 (脏数据/手工 SQL 改库出现环时不会死循环).
+  // 软删: getTaskById 默认滤 deleted_at, 已删任务不波及.
+  private collectCascadeCancelTargets(
+    rootId: string,
+  ): Array<{ id: string; via: string }> {
+    const cancelledIds = new Set<string>([rootId]);
+    const targets: Array<{ id: string; via: string }> = [];
+    const queue: Array<{ id: string; via: string }> = [
+      { id: rootId, via: rootId },
+    ];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const depId of getDependentTaskIds(cur.id)) {
+        if (cancelledIds.has(depId)) continue; // visited 防环
+        const t = getTaskById(depId);
+        if (!t || (t.status !== "pending" && t.status !== "queued")) continue;
+        if (this.hasLiveUncancelledDep(depId, cancelledIds)) continue;
+        cancelledIds.add(depId);
+        targets.push({ id: depId, via: cur.id });
+        queue.push({ id: depId, via: cur.id });
+      }
+    }
+    return targets;
+  }
+
+  // 功能: 判 taskId 是否还有「活上游」— 未被本次级联取消、状态又不是
+  //   completed/cancelled、也没软删的依赖. 有 → 该任务还能等它完成而启动,
+  //   级联不连坐. cancelledIds 含根任务与本次已决定级联取消的节点.
+  private hasLiveUncancelledDep(
+    taskId: string,
+    cancelledIds: Set<string>,
+  ): boolean {
+    for (const depId of getDependencyTaskIds(taskId)) {
+      if (cancelledIds.has(depId)) continue;
+      // includeDeleted: 软删依赖与 areDependenciesMet 同口径 — 删除视为已满足
+      const t = getTaskById(depId, undefined, { includeDeleted: true });
+      if (!t || t.deleted_at) continue;
+      if (t.status === "completed" || t.status === "cancelled") continue;
+      return true;
+    }
+    return false;
+  }
+
+  // 功能: 级联取消 dependents. 两个入口: ① cancelTask 成功进入 cancelled 后
+  //   调 (API cancel 端点 / 超时 fallback 的 auto cancel); ② set-status 后门
+  //   把任务直接改成 cancelled 后调 —— 后门是纯状态改写 (不杀进程, 不走
+  //   cancelTask), 取消落地后调本方法补同样的级联口径.
+  // 关注点: 单个失败不阻断其余 (catch 后继续), 打日志留排查入口; source 沿用
+  //   根任务取消的来源 (用户点的 = manual 不响提示音, 系统自动 = auto 照常响).
+  async cascadeCancelDependents(
+    taskId: string,
+    source: "manual" | "auto",
+  ): Promise<void> {
+    for (const target of this.collectCascadeCancelTargets(taskId)) {
+      try {
+        await this.cancelTask(target.id, source, {
+          reason: `依赖任务 ${target.via.slice(0, 8)} 已取消，级联取消`,
+          cascade: false,
+        });
+      } catch (err) {
+        console.warn(
+          `[AgentRuntime] 级联取消依赖任务 ${target.id} 失败:`,
+          err,
+        );
+      }
+    }
   }
 
   // Dequeue a queued task — pull it OUT of scheduler.queue and flip DB back

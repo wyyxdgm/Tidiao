@@ -10,6 +10,7 @@
 // 衍生字段 (向后兼容, 已有值不覆盖):
 //   → completed / failed: completed_at 为空则补 now
 //   → running:            started_at  为空则补 now
+//   → cancelled:          级联取消依赖它的未启动任务 (pending/queued, 同 cancel 端点口径)
 //   离开 queued:          queued_reason 由 updateTaskStatus 内置清空.
 //
 // 风险提示 (response.warning): 源状态是 running/verifying 时, 直接改状态
@@ -17,6 +18,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getTaskById, updateTaskStatus } from "@/lib/db/tasks";
+import { getRuntime } from "@/lib/runtime/agent-runtime";
 import type { TaskStatus } from "@/lib/runtime/types";
 
 // 后门允许写入的目标状态. rejected 是历史遗留 (不再写新值), 后门也不放行.
@@ -94,5 +96,19 @@ export async function POST(
   if (!updated) {
     return NextResponse.json({ error: "update failed" }, { status: 500 });
   }
+
+  // 级联: 后门把任务改成 cancelled 时, 依赖它的未启动任务 (pending/queued) 同样
+  //   永远等不到上游 completed (areDependenciesMet 只认 completed) → 看板僵尸.
+  //   与 cancel 端点同口径一并级联 (菱形不连坐 / paused 不动 / 防环都在
+  //   AgentRuntime.cascadeCancelDependents 内). 状态已写成功, 级联失败只 warn
+  //   不回 500 —— 否则 UI 会误以为改状态失败.
+  if (status === "cancelled") {
+    try {
+      await getRuntime().cascadeCancelDependents(id, "manual");
+    } catch (err) {
+      console.warn(`[set-status] 级联取消依赖任务失败 (task ${id}):`, err);
+    }
+  }
+
   return NextResponse.json({ ok: true, task: updated, warnings });
 }
