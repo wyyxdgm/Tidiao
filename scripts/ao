@@ -41,6 +41,7 @@ S="$REPO_ROOT/scripts"
 # 目标以 "ts:" 开头表示走 jiti 跑 TypeScript.
 COMMANDS=(
   "dispatch|ao-dispatch.sh|派发任务给任意项目（-p 项目名 -t 标题 -m prompt）"
+  "dispatch-chain|ao-dispatch-chain.sh|串行链一键派发（-t/-f 多对或 --plan md，自动 depends-on 串链）"
   "feedback|ao-feedback.sh|工具问题反馈：一条命令派给开发项目（ao-feedback \"现象\"）"
   "chat|ao-chat.sh|与在跑的 agent 实时对话 / 投消息"
   "monitor|ao-monitor.sh|监控任务状态（轮询 / 等待完成）"
@@ -92,6 +93,7 @@ EOF
 常用示例:
   ao dispatch -p my-project -t "调研 X" -m "帮我查一下 ..."
   ao dispatch -p my-project -t "fix: xxx" -m "..." --auto-approve
+  ao dispatch-chain -p my-project -t "波1" -f p1.md -t "波2" -f p2.md --auto-complete
   ao query GET /api/projects
   ao cron list
   ao monitor --wait <taskId>

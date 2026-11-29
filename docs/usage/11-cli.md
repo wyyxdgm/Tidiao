@@ -49,6 +49,43 @@ ln -s "$(pwd)/scripts/ao" ~/bin/ao
     - `advance_requirement` — 推进某条需求点（"完成后能解锁什么"）
     - `investigate` — 探索未知（"找到答案后下一步是什么"）
 
+### 功能点：ao-dispatch-chain.sh - 串行链一键派发
+
+- **是什么**：把 N 个任务按序串成一条 DAG 串行链——每环自动带上上一环的 UUID 作 `--depends-on`，免去手工逐个调 `dispatch` + 复制粘贴 UUID 的笨重流程。
+- **怎么用**：
+  ```bash
+  # 形态 A：prompt 文件 / 内联文本，-t/-f（或 -t/-m）成对按序串链
+  ao dispatch-chain -p my-project -t "波1: 调研" -f p1.md -t "波2: 实现" -f p2.md -t "波3: 验证" -f p3.md
+
+  # 形态 B：plan md —— 一个文件用 `## 标题` 分节，每节正文 = 该环 prompt，按节序串链
+  ao dispatch-chain -p my-project --plan chain.md
+
+  # 无人值守链（每环完成即自动放行下一环，跳过 review 门）
+  ao dispatch-chain -p my-project --plan chain.md --auto-complete --effort high
+
+  # 预检：只打印将创建的链（校验项目解析 + 鉴权），不创建任何任务
+  ao dispatch-chain -p my-project --plan chain.md --dry-run
+
+  # 整链先建好保持 pending，手动 start 链首后全链自走
+  ao dispatch-chain -p my-project --plan chain.md --no-start
+  ```
+  plan md 的写法（`###` 子标题留在正文里，第一个 `##` 之前的内容忽略）：
+  ```markdown
+  # 六波串行计划          ← 文件大标题, 不算环
+
+  ## 波一：调研            ← 环 1 标题
+  先调研现状, 输出报告。    ← 环 1 prompt 正文
+
+  ## 波二：实现            ← 环 2 标题
+  按调研报告实现功能。
+  ```
+- **注意**：
+  - 链的运转机制（平台侧 `autoStartDependents`）：链首创建后立即启动（`--no-start` 除外）；#2..N 创建成 pending，上一环 completed 后平台自动 start。`--auto-complete` 透传每一环（reviewing 瞬间自动翻 completed），无人值守全链跑完；非 DAG 项目服务端 400 `AUTO_COMPLETE_REQUIRES_DAG`。不带它则每环停在 reviewing 等人审，approve 后下一环自动开跑。
+  - `--effort` / `--max-turns` / `--tags` / `--cwd` / `--why` / `-v` 透传给每一环；`-p` / `--project-id` 必须显式给（链式多任务派发不走环境变量继承）。
+  - 失败行为：某环失败立即停止，打印已建各环（UUID 短码 + 标题 + 依赖 + 链接）+ 失败环 + 未建环；不回滚已建任务，留给用户决策。修复后可用 `ao dispatch --depends-on <最后UUID>` 续链。
+  - 上游某环 failed 时下一环停在 pending 等不到上游 completed；cancel 会级联取消未启动 dependents（需平台 ≥ 2026-11-29 的 `7973ddc`，旧实例要手动逐环 cancel）。
+  - 依赖：`curl` + `python3`（`--plan` 解析用）；复用同目录 `ao-dispatch.sh`（鉴权 / 项目解析 / POST 都在它那里）。
+
 ### 功能点：ao-chat.sh - 交互式聊天
 
 - **是什么**：与编排平台任务实时对话，SSE 流式输出 + 终态自动激活。

@@ -96,6 +96,11 @@ usage() {
   cat <<'EOF'
 ao-dispatch.sh — 向编排平台派发任务
 
+🔴 多个任务按序串链（DAG 串行链）请用 `ao dispatch-chain`（scripts/ao-dispatch-chain.sh）
+   —— 一条命令自动串 --depends-on + 拿上一环 UUID，不用手工逐个派。
+🔴 --auto-complete = 任务完成后 reviewing 瞬间自动翻 completed（跳过 review 门），
+   自动放行 dependents —— 无人值守链的开关；非 DAG 项目服务端会 400 拒收。
+
 必选:
   -p, --project NAME       项目名（如 GDM、anflow）
   -t, --title TEXT         任务标题

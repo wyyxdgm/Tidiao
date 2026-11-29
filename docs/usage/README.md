@@ -21,7 +21,7 @@
 | 08 | [批量导入与飞书同步](./08-import-sync.md) | CSV/JSON/Markdown 导入 · 飞书 sheet 双向同步 |
 | 09 | [项目 Wiki](./09-wiki.md) | INDEX.md 入口 · 文件树 · 深链接 |
 | 10 | [设置](./10-settings.md) | LLM 配置 · API Token · 并发 · Preflight · 提示音 |
-| 11 | [CLI 工具](./11-cli.md) | ao-dispatch · ao-chat · ao-session（会话导出/导入）· cron · user · backup-db · login |
+| 11 | [CLI 工具](./11-cli.md) | ao-dispatch · ao-dispatch-chain（串行链一键派发）· ao-chat · ao-session（会话导出/导入）· cron · user · backup-db · login |
 | 12 | [统计与监控](./12-stats-monitoring.md) | 任务统计 · 全局看板 · 花费追踪 |
 | 13 | [甲方 Intake Bot](./13-intake-bot.md) | 企微微信客服 · 甲方直连 AI · 双通道 · 48h 窗口 · 排查 |
 | 14 | [需求点管理](./14-requirement-management.md) | Requirement 实体 · 飞书同步（弱/强）· 迭代视图 · 派新迭代 · 打回 · 归档 |
