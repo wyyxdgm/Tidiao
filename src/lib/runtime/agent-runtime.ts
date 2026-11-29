@@ -14,12 +14,13 @@ import {
   queuePendingMessage,
   drainPendingMessages,
   peekPendingMessages,
+  getWaitingChild,
   mutateTaskMetadata,
   getTaskTimeoutOverrideMinutes,
   getDueScheduledTasks,
   claimScheduledRun,
 } from "../db/tasks";
-import { insertEvent, getEventsByTaskId } from "../db/events";
+import { insertEvent, getEventsByTaskId, getLastEventCreatedAt } from "../db/events";
 import { createSession } from "../db/sessions";
 import { parseDbTime } from "../datetime";
 import { insertCheckpoint, getCheckpointsByTaskId } from "../db/checkpoints";
@@ -202,6 +203,29 @@ export function resolveTaskTimeoutMs(task: Task): number {
   return minutes * 60 * 1000;
 }
 
+// ---- 空闲超时自动暂停 (v536, damo 2026-11-26 拍板) ----
+
+// 默认空闲阈值: 3 分钟无活动 → 自动暂停, 释放并发槽位 + cwd 锁.
+const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
+
+// 空闲自动暂停写进 tasks.paused_reason 的标记值. 也是「下一条消息到达自动
+//   resume」的触发判据 (sendUserMessage 读它), 别随手改字符串.
+export const IDLE_PAUSE_REASON = "idle_timeout";
+
+// 功能: 解析空闲超时阈值 (ms). env AO_IDLE_TIMEOUT_MS, 默认 180000 (3 分钟),
+//   显式 0 = 关闭这道闸 (回到只有总壁钟超时的老行为). 非数字/负数回退默认.
+// 关注点: 与总壁钟超时 (resolveTaskTimeoutMs, task_timeout_minutes) 是两道独立
+//   的闸 —— 那道管「跑太久」, 这道管「压根没在跑却占着槽位」.
+// (export 只为回归测试 idle-timeout.test.ts, 生产只有 sweepIdleRunningTasks 一个调用方)
+export function resolveIdleTimeoutMs(): number {
+  const raw = process.env.AO_IDLE_TIMEOUT_MS;
+  if (raw !== undefined && raw !== "") {
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return DEFAULT_IDLE_TIMEOUT_MS;
+}
+
 // 功能: 进程启动时的全局并发上限 = app_settings.max_concurrency, 缺省 2(见 db/settings.ts).
 // 关注点: v39 起 PATCH /api/config 会把并发**落库**, 所以 pm2 restart 后回到的是
 //   上次保存的值, 不再回落到 2。
@@ -286,6 +310,10 @@ export class AgentRuntime {
     //   心跳 tick, 每轮先扫 DB 到期的 queued 定时任务再调度 (fireScheduledTasks
     //   内部 startTask → enqueue → schedule, 与手动 start 完全同路径).
     this.scheduler.setDueScanner(() => this.fireScheduledTasks());
+    // v536 (damo 2026-11-26): 空闲超时扫描挂进调度器心跳 tick (默认 60s 一次),
+    //   不新开定时器. 把「只在等下一条消息」的 running 任务自动暂停, 释放并发
+    //   槽位 + cwd 锁, 同 cwd 的排队任务才能起得来.
+    this.scheduler.setIdleSweeper(() => this.sweepIdleRunningTasks());
     this.scheduler.setStatusChangeHandler((taskId, from, to, reason) => {
       this.emitEvent(taskId, {
         type: "status_change",
@@ -853,6 +881,10 @@ export class AgentRuntime {
     taskId: string,
     source: "manual" | "auto" = "manual",
     forMaintenance: boolean = false,
+    // v536: 暂停原因标签. 空闲超时自动暂停传 'idle_timeout' (与 status=paused
+    //   同事务落库, 看板可见 + 作为「下一条消息自动 resume」的判据). 手动/维护
+    //   暂停不传 = 不写, 列保持 NULL.
+    opts: { pausedReason?: string } = {},
   ): Promise<void> {
     const task = getTaskById(taskId);
     if (!task) throw new Error(`Task ${taskId} not found`);
@@ -919,13 +951,17 @@ export class AgentRuntime {
         });
         return;
       }
-      updateTaskStatus(taskId, "paused", { session_id: preservedSessionId });
+      updateTaskStatus(taskId, "paused", {
+        session_id: preservedSessionId,
+        ...(opts.pausedReason !== undefined && { paused_reason: opts.pausedReason }),
+      });
       this.emitEvent(taskId, {
         type: "status_change",
         task_id: taskId,
         from: "running",
         to: "paused",
         source,
+        ...(opts.pausedReason !== undefined && { reason: opts.pausedReason }),
       });
       return;
     }
@@ -1010,6 +1046,7 @@ export class AgentRuntime {
     updateTaskStatus(taskId, "paused", {
       session_id: preservedSessionId,
       ...costExtra,
+      ...(opts.pausedReason !== undefined && { paused_reason: opts.pausedReason }),
     });
     this.emitEvent(taskId, {
       type: "status_change",
@@ -1017,6 +1054,7 @@ export class AgentRuntime {
       from: "running",
       to: "paused",
       source,
+      ...(opts.pausedReason !== undefined && { reason: opts.pausedReason }),
     });
   }
 
@@ -1029,6 +1067,105 @@ export class AgentRuntime {
 
     if (opts) this.pendingOverrides.set(taskId, opts);
     this.scheduler.enqueue(taskId, "resume", reason);
+  }
+
+  // ---- 空闲超时自动暂停 (v536, damo 2026-11-26 拍板) ----
+
+  // 功能: 扫一遍正在跑的任务, 把「空闲超过阈值」的自动暂停 —— 释放并发槽位 +
+  //   cwd 锁, 让同 cwd / 同账号的排队任务起得来. 由 TaskScheduler 心跳 tick 调
+  //   (默认 60s 一次, AO_SCHED_TICK_MS 可调), 不新开定时器.
+  // 背景: 一个 running 任务在两轮 turn 之间等人发下一条消息时, SDK 进程已随
+  //   result 收尾、没有任何活动, 但调度器槽位 + cwd 锁一直被占 (实测 20+ 分钟
+  //   起不来). 暂停走 pauseTask 既有路径 (interrupt + close + 保住 session_id +
+  //   releaseSlot), 不造第二套暂停语义; 之后 resume 能续上完整 transcript.
+  // 空闲判据 (同时满足才算空闲):
+  //   1. task.status === 'running' 且还在 scheduler 的 running 集合里;
+  //   2. 距 started_at 已超阈值 —— 兜住「刚被调度还没建 session」的窗口;
+  //   3. 距最后一次活动已超阈值. session 在内存里以 ActiveSession 记的
+  //      lastActivityAt 为准 (SDK 任意消息 / 用户插话都会刷新), 且要求
+  //      turnActive=false —— turn 在跑就不算空闲, 长 Bash / 派 subagent 不误伤;
+  //      session 不在 (teardown 窗口 / 僵尸 running) 回退 events 表最后一条
+  //      created_at 与 task.updated_at 取较大者.
+  // 豁免 (有活或有人在等, 绝不自动暂停) 见 isIdleExempted().
+  // 与总壁钟超时的关系: 两道独立闸. 那道 (resolveTaskTimeoutMs) 管「跑太久」,
+  //   这道管「压根没在跑却占着槽位」; env AO_IDLE_TIMEOUT_MS=0 可单独关掉这道.
+  private sweepIdleRunningTasks(): void {
+    const idleMs = resolveIdleTimeoutMs();
+    if (idleMs <= 0) return; // env=0 关闭
+    const now = Date.now();
+    for (const taskId of this.scheduler.getRunning()) {
+      try {
+        const task = getTaskById(taskId);
+        if (!task || task.status !== "running") continue;
+        const startedMs = parseDbTime(task.started_at)?.getTime() ?? now;
+        if (now - startedMs < idleMs) continue;
+        const session = this.sessions.get(taskId);
+        const lastActivityMs = this.resolveLastActivityMs(task, session, now);
+        if (now - lastActivityMs < idleMs) continue;
+        if (this.isIdleExempted(task, session)) continue;
+        console.warn(
+          `[AgentRuntime] task ${taskId.slice(0, 8)} 空闲 ${Math.round(
+            (now - lastActivityMs) / 1000,
+          )}s 超阈值 ${Math.round(idleMs / 1000)}s, 自动暂停释放槽位 (AO_IDLE_TIMEOUT_MS)`,
+        );
+        // pauseTask 走既有暂停路径 (interrupt/close/releaseSlot/保 session_id),
+        //   原因标 idle_timeout 同事务落库. 不 await —— 扫描在心跳 tick 里,
+        //   阻塞它会拖慢调度; 失败自己记 log, 下一轮 tick 自然重试.
+        void this.pauseTask(taskId, "auto", false, {
+          pausedReason: IDLE_PAUSE_REASON,
+        }).catch((err) => {
+          console.warn(
+            `[AgentRuntime] 空闲自动暂停失败 task ${taskId.slice(0, 8)}:`,
+            (err as Error).message,
+          );
+        });
+      } catch (err) {
+        console.warn(
+          `[AgentRuntime] 空闲扫描单任务失败 task ${taskId.slice(0, 8)}:`,
+          (err as Error).message,
+        );
+      }
+    }
+  }
+
+  // 功能: 解析一个 running 任务的「最后一次活动时刻」(本地 ms).
+  //   session 在内存里 → 直接读 ActiveSession 的活动时钟 (含 turnActive 判断,
+  //   turn 在跑时返回 now = 永远不算空闲); session 不在 (teardown 窗口 / 僵尸
+  //   running) → 回退 DB 信号: events 表最后一条 created_at 与 task.updated_at
+  //   取较大者. 两处都查不到 → 返回 now (保守当刚活动过, 宁可漏暂停不误暂停).
+  private resolveLastActivityMs(
+    task: Task,
+    session: ActiveSession | undefined,
+    now: number,
+  ): number {
+    if (session) {
+      const snap = session.getActivitySnapshot();
+      // turn 还在跑 = 正在产出 (哪怕 SDK 几分钟没吐消息), 视为刚活动.
+      if (snap.turnActive || snap.subagentsDraining) return now;
+      return snap.lastActivityAt;
+    }
+    const eventMs = parseDbTime(getLastEventCreatedAt(task.id))?.getTime() ?? 0;
+    const updatedMs = parseDbTime(task.updated_at)?.getTime() ?? 0;
+    const latest = Math.max(eventMs, updatedMs);
+    return latest > 0 ? latest : now;
+  }
+
+  // 功能: 空闲豁免清单 (damo 2026-11-26 拍板). 命中任一条 = 有活或有人在等,
+  //   绝不自动暂停:
+  //   1. 等工具审批 (canUseTool 挂着 pendingApprovals) —— 审批对象在内存里,
+  //      interrupt/close 之后没法续, 暂停等于把审批流打断;
+  //   2. 等用户对话框 (AskUserQuestion, onUserDialog / canUseTool 两个来源);
+  //   3. awaiting_owner_review = 1 —— agent 显式标了「等拍板」;
+  //   4. metadata.waiting_child_id 非空 —— 父任务在等子任务结果 (R127);
+  //   5. pending_messages 非空 —— 已经有活排队, 暂停后没人投新消息触发 resume,
+  //      会从「等人」变成「死等」.
+  private isIdleExempted(task: Task, session: ActiveSession | undefined): boolean {
+    if (task.awaiting_owner_review === 1) return true;
+    if (getWaitingChild(task.id)) return true;
+    if (peekPendingMessages(task.id).length > 0) return true;
+    if (!session) return false;
+    const snap = session.getActivitySnapshot();
+    return snap.waitingUserInput;
   }
 
   // ---- 维护模式 (v34): 部署前有序关停 -> 部署 -> 恢复 ----
@@ -1379,6 +1516,20 @@ export class AgentRuntime {
         task_id: taskId,
         data: JSON.stringify({ role: "user", text: message, sender_type: senderType, queued: true, timestamp: Date.now() }),
       });
+      // v536: 空闲超时自动暂停的任务收到下一条消息 → 自动 resume (damo 2026-11-26
+      //   拍板). 消息已先入队 (上面的 queuePendingMessage, 顺序要紧 —— enqueue 内部
+      //   同步走 runTask 会读 metadata), resume 后 ActiveSession.resume() 排空队列
+      //   一次投给续上的 session. 人工暂停不触发 —— 那是用户显式踩的闸, 恢复要
+      //   自己点. UI 发消息 / CLI chat / parent-notify / intake 全走本方法, 一处
+      //   改动覆盖全部入口. enqueue 可能因并发满把任务留在 queued (挂排队原因),
+      //   那是调度器正常语义, 不算失败.
+      if (task.paused_reason === IDLE_PAUSE_REASON) {
+        try {
+          this.resumeTask(taskId, opts, "idle_resume");
+        } catch {
+          /* 已入队 / 状态已被并发操作翻转, 消息已在队列里, 不丢 */
+        }
+      }
       return;
     }
 

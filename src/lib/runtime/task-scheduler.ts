@@ -124,6 +124,13 @@ export class TaskScheduler {
   //   AgentRuntime 不直接 import 本类内部状态, 走 setter 注入保持单向依赖.
   private dueScanner: (() => void) | null = null;
 
+  // v536 (damo 2026-11-26): 空闲超时扫描回调, 由 AgentRuntime 注入
+  //   (sweepIdleRunningTasks). 复用本心跳 tick 而不是新开 interval —— 空闲判定
+  //   精度 = tick 间隔 (默认 60s, AO_SCHED_TICK_MS 可调), 与 dueScanner 同款单向
+  //   依赖 (AgentRuntime 不直接摸本类内部状态). 扫描器内部逐任务 pause, 异常
+  //   自己吞 (fire-and-forget), 不会冒泡挡调度.
+  private idleSweeper: (() => void) | null = null;
+
   constructor(maxConcurrency: number = 2) {
     this.maxConcurrency = maxConcurrency;
     this.heartbeat = setInterval(() => {
@@ -134,6 +141,13 @@ export class TaskScheduler {
         this.dueScanner?.();
       } catch {
         /* scanner 失败不影响本轮调度 */
+      }
+      // v536: 空闲超时扫描 (把只在等下一条消息的 running 任务暂停, 释放槽位 +
+      //   cwd 锁). 同样吞错 —— 单个任务 pause 失败由 AgentRuntime 自己记 log.
+      try {
+        this.idleSweeper?.();
+      } catch {
+        /* 空闲扫描失败不影响本轮调度 */
       }
       void this.schedule().catch(() => {});
     }, getSchedulerTickMs());
@@ -147,6 +161,11 @@ export class TaskScheduler {
   // v533: 注入到点定时扫描回调 (AgentRuntime.fireScheduledTasks), 每 tick 先调.
   setDueScanner(scanner: () => void): void {
     this.dueScanner = scanner;
+  }
+
+  // v536: 注入空闲超时扫描回调 (AgentRuntime.sweepIdleRunningTasks), 每 tick 调.
+  setIdleSweeper(sweeper: () => void): void {
+    this.idleSweeper = sweeper;
   }
 
   setStatusChangeHandler(handler: StatusChangeHandler): void {

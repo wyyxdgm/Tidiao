@@ -994,6 +994,7 @@ export function listTasksPage(
       tasks.awaiting_reason,
       tasks.queued_order,
       tasks.queued_reason,
+      tasks.paused_reason,
       req.status AS requirement_status,
       latest_cp.status AS latest_checkpoint_status
     FROM tasks
@@ -1105,6 +1106,7 @@ export function updateTaskStatus(
     awaiting_owner_review?: number; // v56: running→reviewing 时由 active-session marker 检测写入 1, 后续由 unset API 改回 0
     awaiting_markers?: string | null; // v61+R39: JSON 数组 (来自 <awaiting type="..."/> 多 marker). null = 不动, 显式 undefined = 不传 = 不写
     awaiting_reason?: string | null; // v129 (R112 续): reviewing 子终态标签. null = 清空 (改回 reviewing 无子状态), undefined = 不动
+    paused_reason?: string | null; // v536: 暂停原因 ('idle_timeout' = 空闲超时自动暂停). 与 status=paused 同事务落库
   }
 ): Task | null {
   const db = getDb();
@@ -1170,6 +1172,12 @@ export function updateTaskStatus(
     sets.push("awaiting_reason = ?");
     params.push(extra.awaiting_reason);
   }
+  if (extra?.paused_reason !== undefined) {
+    // v536: 暂停原因. 必须与 status=paused 同一笔 UPDATE 落库 —— 下面的
+    //   「非 paused 状态内置清空」会赢, 非 paused 状态传值等于写不进 (调用方 bug).
+    sets.push("paused_reason = ?");
+    params.push(extra.paused_reason);
+  }
   if (status !== "queued") {
     // v531 续不变量: queued_reason 只在 status='queued' 时有意义
     //   (openbot-waiting-visibility plan 决策 C). 任何离开 queued 的翻转
@@ -1177,6 +1185,13 @@ export function updateTaskStatus(
     //   状态等「调度器 dequeue 之外的旁路」不再残留陈旧原因, 不依赖下一轮
     //   schedule 的 diff 兜底. 同一条 UPDATE 内完成, 不增加写次数.
     sets.push("queued_reason = NULL");
+  }
+  if (status !== "paused") {
+    // v536 同款不变量: paused_reason 只在 status='paused' 时有意义. 任何离开
+    //   paused 的翻转 (resume → queued / approve → completed / 手动改状态)
+    //   顺带清空 —— 「下一条消息自动 resume」的判据 (paused_reason='idle_timeout')
+    //   因此自动失效, 不依赖 resumeTask/startTask 记得显式清.
+    sets.push("paused_reason = NULL");
   }
 
   params.push(id);

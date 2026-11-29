@@ -140,7 +140,12 @@ export interface Task {
   //   到点由心跳扫描触发); 触发时被原子占用清 NULL (claimScheduledRun), 所以
   //   NULL 既表示「非定时任务」也表示「已触发/已抢先」. ISO 8601 UTC 字符串.
   scheduled_run_at: string | null;
+  // v536 (damo 2026-11-26): 暂停原因. 'idle_timeout' = 空闲超时自动暂停 (env
+  //   AO_IDLE_TIMEOUT_MS), 也是「下一条消息自动 resume」的触发判据; NULL = 非暂停
+  //   态 / 人工暂停. 离开 paused 的状态翻转由 updateTaskStatus 内置清空.
+  paused_reason: string | null;
 }
+
 
 export interface TaskDefinition {
   title: string;
@@ -347,6 +352,8 @@ export interface StatusChangeEvent {
   //   - fork               forkTask: 派生新 task (agent-runtime.ts §forkTask)
   //   - task_runner_error  TaskScheduler.runTask() 内部 try-catch 兜底 (task-scheduler.ts §runTask)
   //   - manual_dequeue     R162 看板拖拽 queued → pending (agent-runtime.ts §dequeueTask)
+  //   - idle_timeout       空闲超时自动暂停 running → paused (agent-runtime.ts §sweepIdleRunningTasks)
+  //   - idle_resume        空闲自动暂停的任务收到下一条消息 → 自动 resume (agent-runtime.ts §sendUserMessage)
   reason?: string;
   // task 进入 running 时携带 started_at (ISO) + 实际生效的 timeout_ms (含 per-task override),
   //   让前端无需额外请求即可显示「剩余 H:MM:SS」倒计时.
@@ -588,6 +595,10 @@ export interface TaskTrimmed {
   queued_order: number | null;
   // v531: 排队原因人话串 — 与 Task.queued_reason 同语义, 排队卡片副标题显示.
   queued_reason: string | null;
+  // v536: 暂停原因 — 与 Task.paused_reason 同语义, paused 卡片显示 (idle_timeout
+  //   前端映射成人话). NULL = 非暂停态 / 人工暂停. 可选字段 — 旧调用方手动构造
+  //   TaskTrimmed 不用补 (同 card_what 先例), 只有 listTasksPage 带出.
+  paused_reason?: string | null;
   // 平台级「收尾必说人话」审计补缺: listTasksPage 投影从 metadata 抽的 LLM 卡片
   //   摘要 (card_summary_v6), 看板卡片正文优先展示它, 回退 result_preview 原文.
   //   可选字段 (旧调用方手动构造 TaskTrimmed 不用补), 缓存缺失时为 null.

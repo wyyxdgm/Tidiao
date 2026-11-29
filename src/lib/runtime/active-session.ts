@@ -194,6 +194,14 @@ export class ActiveSession {
   private messageInterruptAt: number | null = null;
   private lastBargeInAt = 0;
   private turnActive = false;
+  // v536 (damo 2026-11-26): 最近一次活动时刻 (本地 ms). 空闲超时扫描
+  //   (AgentRuntime.sweepIdleRunningTasks) 据此判「这个 running 任务是不是只是在
+  //   等下一条消息」. 两个写入点:
+  //   - emitEvent(): SDK 子进程吐出的任何消息 (assistant / tool_use / result /
+  //     stream_event / system) 都会经过它 → 模型在产出 = 有活动;
+  //   - pushMessage(): 用户插话也算活动.
+  //   初始值 = 实例创建时刻, 兜住「session 刚建还没收到第一条消息」的窗口.
+  private lastActivityAt = Date.now();
   // 连发多条消息时的 interrupt 去抖: 第一条已发起 interrupt, 2s 内的不重复发起
   // (interrupt 对已打断 turn 是 no-op, 但避免刷 API/日志).
   private static BARGE_IN_DEBOUNCE_MS = 2_000;
@@ -1135,6 +1143,8 @@ export class ActiveSession {
   // SDK JSONL itself does not carry it (known limitation; historical transcript
   // exports fall back to role=user for that reason).
   pushMessage(message: string, senderType: "user" | "script" | "system" = "user"): void {
+    // v536: 用户插话也算活动, 刷新空闲时钟.
+    this.lastActivityAt = Date.now();
     // R216 插话打断: turn 进行中收到的消息要等 turn 边界才被 SDK 拉取, 长工具
     //   调用期间持续排队. 主动 interrupt 让消息立即被看到 (damo: 「最好走一下
     //   暂停再恢复, 不然消息进不去」). turn 已结束 (generator 正挂着等) 时不
@@ -1255,6 +1265,31 @@ export class ActiveSession {
       toolName: p.toolName,
       toolInput: p.toolInput,
     }));
+  }
+
+  // 功能: 给空闲超时扫描 (AgentRuntime.sweepIdleRunningTasks) 暴露活动快照.
+  //   四个字段分别回答「这个 running 任务现在到底在不在干活」:
+  //   - turnActive: turn 还在跑 = 不判空闲. 关键防误伤 —— 长 Bash / 同步 Agent
+  //     子任务期间 SDK 可能几分钟不吐消息, 但任务在干活, 不能当空闲暂停.
+  //   - subagentsDraining: result 收尾还在等后台 subagent drain (默认 5min) =
+  //     不判空闲, 那是平台故意的等待.
+  //   - waitingUserInput: 等工具审批 (canUseTool) / 等用户对话框 (AskUserQuestion)
+  //     = 豁免. 这类确实「闲着」, 但等的是人, 暂停会打断审批流 (审批对象还在
+  //     内存 Map 里挂着, interrupt/close 之后没法续).
+  //   - lastActivityAt: 最近一次 SDK 消息 / 用户插话的本地时间戳 (ms).
+  getActivitySnapshot(): {
+    turnActive: boolean;
+    subagentsDraining: boolean;
+    waitingUserInput: boolean;
+    lastActivityAt: number;
+  } {
+    return {
+      turnActive: this.turnActive,
+      subagentsDraining: this.inFlightSubagentIds.size > 0,
+      waitingUserInput:
+        this.pendingApprovals.size > 0 || this.pendingUserDialogs.size > 0,
+      lastActivityAt: this.lastActivityAt,
+    };
   }
 
   // 功能: 运行中切换自动审批, 下一次工具调用即生效 (canUseTool 每次都读这个字段).
@@ -4459,6 +4494,9 @@ export class ActiveSession {
   }
 
   private emitEvent(event: AgentEvent): void {
+    // v536: 任何 SDK 消息到达 = 有活动, 刷新空闲时钟 (见 lastActivityAt 注释).
+    //   放在最前面 —— 即使订阅者回调抛错, 活动时刻也已记下.
+    this.lastActivityAt = Date.now();
     for (const callback of this.eventCallbacks) {
       try {
         callback(event);

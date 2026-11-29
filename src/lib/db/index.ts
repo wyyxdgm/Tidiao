@@ -2904,6 +2904,18 @@ const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean 
       ALTER TABLE requirements ADD COLUMN drop_reason TEXT;
     `,
   },
+  // v536 (damo 2026-11-26 拍板): 任务暂停原因. 空闲超时自动暂停 (AgentRuntime
+  //   .sweepIdleRunningTasks) 写 'idle_timeout', 让看板/详情能看出「为什么被暂停」,
+  //   也是「下一条消息到达自动 resume」的触发判据 (sendUserMessage 读它).
+  //   学 queued_reason 先例: 纯字符串列, 不走 metadata JSON (listTasksPage 是列
+  //   白名单, 独立列 payload 最小). NULL = 非暂停态 / 人工暂停. 离开 paused 的
+  //   状态翻转由 updateTaskStatus 内置清空 (同 queued_reason 口径).
+  {
+    version: 536,
+    sql: `
+      ALTER TABLE tasks ADD COLUMN paused_reason TEXT;
+    `,
+  },
 ];
 
 // 迁移期 busy_timeout 上限 (ms): 多进程同时抢同一个 fresh 库时, 赢家可能一口气跑

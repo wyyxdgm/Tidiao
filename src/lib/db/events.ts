@@ -56,6 +56,21 @@ export function getRecentEvents(taskId: string, sinceId: number): TaskEvent[] {
   return stmt.all(taskId, sinceId) as TaskEvent[];
 }
 
+// 功能: 取该 task 最后一条事件的 created_at (SQLite UTC 'YYYY-MM-DD HH:MM:SS'),
+//   没有任何事件时返回 null. 给空闲超时扫描 (AgentRuntime.sweepIdleRunningTasks)
+//   当「session 不在内存」时的活动时间兜底 —— events 表只增不减, 任何 SDK 消息 /
+//   status 写入都会插一行, MAX(created_at) 就是最后的活动时刻.
+// 关注点: 走 idx_events_task_id 索引, 每 tick 每个空闲候选任务一次, 量级可忽略.
+export function getLastEventCreatedAt(taskId: string): string | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      "SELECT created_at FROM events WHERE task_id = ? ORDER BY id DESC LIMIT 1"
+    )
+    .get(taskId) as { created_at: string } | undefined;
+  return row?.created_at ?? null;
+}
+
 // Webhook delivery log: scan events for rows whose data JSON contains the
 // given webhook_id and type is a delivery row. Cheap given SQLite + WAL at our scale;
 // if it gets hot, add a (type, webhook_id) index via migration.
