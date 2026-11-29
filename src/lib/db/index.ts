@@ -37,6 +37,14 @@ export function getDb(): Database.Database {
 }
 
 function migrate(db: Database.Database): void {
+  // 抬升点放在 migrate() 入口 (而非 runIncrementalMigrations 内, ao-dev dd37061d 同款):
+  // 下方基表 CREATE IF NOT EXISTS 段 + _migrations 初始化也走默认 5s, 重载下
+  // (vitest 全量并行 CPU 饥饿实测, ao-dev 侧) 会在这个更早的窗口裸崩. finally
+  // 恢复原值 —— 迁移后的运行时行为不变.
+  const prevBusyTimeout = db.pragma("busy_timeout", { simple: true }) as number;
+  db.pragma(`busy_timeout = ${MIGRATION_BUSY_TIMEOUT_MS}`);
+
+  try {
   db.exec(`
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
@@ -126,6 +134,9 @@ function migrate(db: Database.Database): void {
 
   // Incremental migrations (safe to run repeatedly)
   runIncrementalMigrations(db);
+  } finally {
+    db.pragma(`busy_timeout = ${prevBusyTimeout}`);
+  }
 }
 
 const MIGRATIONS: Array<{ version: number; sql: string; transactional?: boolean }> = [
@@ -2946,13 +2957,9 @@ function runIncrementalMigrations(db: Database.Database): void {
     !!db.prepare("SELECT 1 FROM _migrations WHERE version = ?").get(version);
 
   // 并发容错 (2026-11-29): 抢同一 fresh 库的另一个进程可能一口气跑上百条迁移,
-  // 默认 busy_timeout 只有 5s, 败者在事务分支拿锁超时报 SQLITE_BUSY 直接崩
-  // (双进程实测第 3 轮命中). 迁移期临时抬高到 60s, 跑完恢复原值 —— 单进程行为不变.
-  const prevBusyTimeout = db.pragma("busy_timeout", { simple: true }) as number;
-  db.pragma(`busy_timeout = ${MIGRATION_BUSY_TIMEOUT_MS}`);
-
-  try {
-    for (const migration of MIGRATIONS) {
+  // busy_timeout 已在 migrate() 入口临时抬到 60s (覆盖基表段 + 本函数, ao-dev
+  // dd37061d 实测基表 CREATE 段在默认 5s 窗口会先崩), 跑完恢复原值.
+  for (const migration of MIGRATIONS) {
       // Skip placeholder entries (e.g. v42 占位) without version/sql. v42 intentionally
       // omitted the schema (replaced by v63 DROP + v64 rebuild) but its empty body
       // would otherwise abort the loop via `db.exec(undefined)` and silently block
@@ -3029,9 +3036,6 @@ function runIncrementalMigrations(db: Database.Database): void {
         }
       }
     }
-  } finally {
-    db.pragma(`busy_timeout = ${prevBusyTimeout}`);
-  }
 }
 
 export function closeDb(): void {
