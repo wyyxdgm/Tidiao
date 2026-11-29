@@ -43,6 +43,8 @@ interface Props {
   awaitingOwnerReview?: number;
   /** v531 续: 排队原因人话串 (调度器挡出队时写), queued 状态才渲染. */
   queuedReason?: string | null;
+  /** v536: 暂停原因 (paused 状态渲染, idle_timeout 映射成人话). */
+  pausedReason?: string | null;
   favorite?: boolean;
   projectName?: string | null;
   versionName?: string | null;
@@ -363,7 +365,7 @@ watch(
           <span v-if="priorityText" class="priority-chip">{{ priorityText }}</span>
           <span v-if="isDeleted" class="deleted-badge">{{ t('common.deleted') }}</span>
           <!-- v531 续: 排队原因详情页同款显示 (列表/看板已有, 这里补齐详情页). -->
-          <QueuedReasonHint :status="status" :reason="queuedReason" />
+          <QueuedReasonHint :status="status" :reason="queuedReason" :paused-reason="pausedReason" />
         </div>
 
         <div v-if="markers.length > 0" class="markers">

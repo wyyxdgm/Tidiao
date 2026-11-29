@@ -151,6 +151,7 @@
   - **内存闸门**（2026-10-31，防 WSL 低内存卡死）：出队前检查可用内存，低于阈值（env `AO_MEM_GUARD_MB`，Linux 默认 2048MB）任务留 `queued` 不派发，内存恢复后自动继续（会收到邮件预警/恢复通知各一封）。macOS 默认关闸（`os.freemem()` 不含可回收 cache，实测常年 <100MB，闸门永远不恢复）；Mac 上要启用需显式设 `AO_MEM_GUARD_MB`。排查任务卡 queued 时先看 pm2 error 日志有无「内存闸门」
   - **排队原因**（v531）：任务被上述任一闸门挡住时，原因直接写在任务上（DB 列 `tasks.queued_reason`），看板/列表的排队卡片状态徽章旁显示橙色小字（hover 看全文），不用翻日志排查。出队后自动清空
   - **排队原因精确定位**（v531 续）：同项目互斥挡住的卡片会显示**挡路任务短 id**（「同项目任务 `a1b2c3d4` 正在运行」，可直接对照看板找到占 cwd 的任务）；DAG 模式依赖未满足同理显示未完成的上游任务 id。维护模式关闸 / runner 未挂载期间入队的任务也会标出原因（此前静默）。任务详情页头部与列表/看板同款显示；任务离开排队（转 running / 取消 / 手动改状态）时原因一律自动清空
+  - **空闲超时自动暂停**（v536）：`running` 任务超过阈值无活动（两轮 turn 之间等人发消息、SDK 已随 result 收尾）→ 自动转 `paused`，**释放并发槽位 + cwd 锁**，同项目排队任务立刻能补位。阈值 env `AO_IDLE_TIMEOUT_MS`（默认 180000 = 3 分钟，`0` = 关闭），扫描挂调度器心跳（精度 = tick 间隔，默认 60s）。暂停走既有 pause 路径（保住 session_id，之后 resume 能续上完整对话），原因写 DB 列 `tasks.paused_reason = 'idle_timeout'`，看板/详情 paused 卡片显示橙色小字。**空闲暂停的任务收到下一条消息会自动 resume 并投递该消息**（UI 发消息 / CLI chat / 子任务通知 / intake 全部入口都触发；并发满时先回排队列，挂排队原因）；人工暂停不触发，仍需手动 resume。**这些情况不暂停（豁免）**：等工具审批 / 等 AskUserQuestion 对话框 / agent 标了 `<awaiting>` 等拍板 / `metadata.waiting_child_id` 在等子任务 / `pending_messages` 已有排队消息 / turn 还在跑（长 Bash、派 subagent 不误伤）。与总壁钟超时（`timeout_minutes`）是两道独立闸：那道管「跑太久」，这道管「没在跑却占着槽位」。
 
 ### 功能点：状态机
 

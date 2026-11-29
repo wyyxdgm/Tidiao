@@ -60,6 +60,8 @@ export interface TaskCardData {
   deleted_at?: string | null;
   /** v531: 排队原因人话串 (父组件投影时透传). queued 状态才渲染. */
   queued_reason?: string | null;
+  /** v536: 暂停原因 (父组件投影时透传). paused 状态才渲染, idle_timeout 映射成人话. */
+  paused_reason?: string | null;
   /** v533: 一次性定时执行 — ISO 8601 UTC. queued 状态下非空 = 定时等待中,
       status chip 显示「定时 HH:MM」代替「排队中」. */
   scheduled_run_at?: string | null;
@@ -197,7 +199,7 @@ function onCardClick(): void {
   >
     <div class="tc-top">
       <span :class="['tc-status', statusClass]">{{ statusLabel }}</span>
-      <QueuedReasonHint :status="task.status" :reason="task.queued_reason" />
+      <QueuedReasonHint :status="task.status" :reason="task.queued_reason" :paused-reason="task.paused_reason" />
       <span v-if="priorityText" class="tc-priority">{{ priorityText }}</span>
       <span v-if="isDeleted" class="tc-deleted-badge">{{ t('common.deleted') }}</span>
     </div>

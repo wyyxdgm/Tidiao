@@ -286,7 +286,10 @@
       "backdoorMoved": "Set to {status} (backdoor)",
       "backdoorErrChangeStatus": "Failed to set status: {msg}",
       "backdoorErrNetwork": "Network error: {msg}",
-      "backdoorErrFallback": "Failed to set status"
+      "backdoorErrFallback": "Failed to set status",
+      "pausedReason": {
+        "idleTimeout": "Auto-paused after idle timeout (resumes on next message)"
+      }
     },
     "chat": {
       "newChatBtn": "+ New chat",

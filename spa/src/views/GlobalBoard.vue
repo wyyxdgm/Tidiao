@@ -131,6 +131,8 @@ interface TaskTrimmed {
   awaiting_reason: string | null;
   queued_order: number | null;
   queued_reason: string | null;
+  /** v536: 暂停原因 (paused 卡片显示). */
+  paused_reason?: string | null;
   /** LLM 卡片摘要 (metadata.card_summary_v6, 后端投影抽取); 缺失为 null → 正文回退 result_preview */
   card_what?: string | null;
   card_why?: string | null;
@@ -1832,7 +1834,7 @@ useTaskEventSource('/api/events', onGlobalEvent, () => {
                 <span :class="['gb-status-badge', STATUS_COLORS[t.status] || 'gb-status-default']">
                   {{ STATUS_LABELS[t.status] || t.status }}
                 </span>
-                <QueuedReasonHint :status="t.status" :reason="t.queued_reason" />
+                <QueuedReasonHint :status="t.status" :reason="t.queued_reason" :paused-reason="t.paused_reason" />
                 <template
                   v-for="m in parseAwaitingMarkers(t.awaiting_markers, t.awaiting_owner_review)"
                   :key="`m-${m.label}`"
@@ -1944,7 +1946,7 @@ useTaskEventSource('/api/events', onGlobalEvent, () => {
                 <span :class="['gb-status-badge', STATUS_COLORS[t.status] || 'gb-status-default']">
                   {{ STATUS_LABELS[t.status] || t.status }}
                 </span>
-                <QueuedReasonHint :status="t.status" :reason="t.queued_reason" />
+                <QueuedReasonHint :status="t.status" :reason="t.queued_reason" :paused-reason="t.paused_reason" />
                 <span v-if="t.priority > 0" class="gb-priority">P{{ t.priority }}</span>
                 <span v-if="t.type" :class="['gb-type', TYPE_COLORS[t.type] || 'gb-type-default']">
                   {{ TYPE_LABELS[t.type] || t.type }}
@@ -2030,7 +2032,7 @@ useTaskEventSource('/api/events', onGlobalEvent, () => {
                   <span :class="['gb-status-badge', STATUS_COLORS[task.status] || 'gb-status-default']">
                     {{ STATUS_LABELS[task.status] || task.status }}
                   </span>
-                  <QueuedReasonHint :status="task.status" :reason="task.queued_reason" />
+                  <QueuedReasonHint :status="task.status" :reason="task.queued_reason" :paused-reason="task.paused_reason" />
                 </td>
                 <td class="gb-list-td-type">
                   <span
@@ -2111,7 +2113,7 @@ useTaskEventSource('/api/events', onGlobalEvent, () => {
                   <span :class="['gb-status-badge', STATUS_COLORS[task.status] || 'gb-status-default']">
                     {{ STATUS_LABELS[task.status] || task.status }}
                   </span>
-                  <QueuedReasonHint :status="task.status" :reason="task.queued_reason" />
+                  <QueuedReasonHint :status="task.status" :reason="task.queued_reason" :paused-reason="task.paused_reason" />
                   <span
                     v-if="task.type"
                     :class="['gb-type', TYPE_COLORS[task.type] || 'gb-type-default']"

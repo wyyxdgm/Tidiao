@@ -119,6 +119,8 @@ interface TaskDetail {
   awaiting_reason?: string | null;
   /** v531 续: 排队原因 (getTaskById SELECT * 全列自动带), 详情页头部显示. */
   queued_reason?: string | null;
+  /** v536: 暂停原因 (getTaskById SELECT * 全列自动带), 详情页头部显示. */
+  paused_reason?: string | null;
   requirement_id?: string | null;
   context_tokens?: number | null;
   context_max?: number | null;
@@ -1219,6 +1221,7 @@ async function onRestoreTask(): Promise<void> {
             :awaiting-markers="task.awaiting_markers"
             :awaiting-owner-review="task.awaiting_owner_review ?? 0"
             :queued-reason="task.queued_reason"
+            :paused-reason="task.paused_reason"
             :favorite="task.is_favorite ?? false"
             :project-name="task.project_name"
             :version-name="task.version_name"

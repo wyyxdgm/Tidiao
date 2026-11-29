@@ -286,7 +286,10 @@
       "backdoorMoved": "已直接改到 {status}（后门）",
       "backdoorErrChangeStatus": "改状态失败: {msg}",
       "backdoorErrNetwork": "网络异常: {msg}",
-      "backdoorErrFallback": "改状态失败"
+      "backdoorErrFallback": "改状态失败",
+      "pausedReason": {
+        "idleTimeout": "空闲超时自动暂停 (等下一条消息自动恢复)"
+      }
     },
     "chat": {
       "newChatBtn": "+ 新建聊天",

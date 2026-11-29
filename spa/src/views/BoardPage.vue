@@ -146,6 +146,8 @@ interface TaskTrimmed {
   awaiting_reason: string | null;
   queued_order: number | null;
   queued_reason: string | null;
+  /** v536: 暂停原因 (paused 卡片显示). */
+  paused_reason?: string | null;
 }
 
 /** /api/tasks/page 信封响应 (route.ts 返回 { items, total, hasMore }). */
@@ -1706,7 +1708,7 @@ function onChatTaskCreated(task: ChatTaskPayload): void {
             <span :class="['status-badge', STATUS_COLORS[task.status] || 'status-default']">
               {{ STATUS_LABELS[task.status] || task.status }}
             </span>
-            <QueuedReasonHint :status="task.status" :reason="task.queued_reason" />
+            <QueuedReasonHint :status="task.status" :reason="task.queued_reason" :paused-reason="task.paused_reason" />
             <span v-if="task.priority > 0" class="task-priority">P{{ task.priority }}</span>
             <span v-if="task.schedule_id" class="task-schedule" :title="t('tasks.board.scheduledTitle')">
               {{ t('tasks.board.scheduledBadge') }}
@@ -1809,7 +1811,7 @@ function onChatTaskCreated(task: ChatTaskPayload): void {
                   <span :class="['status-chip', STATUS_COLORS[task.status] || 'status-default']">
                     {{ STATUS_LABELS[task.status] || task.status }}
                   </span>
-                  <QueuedReasonHint :status="task.status" :reason="task.queued_reason" />
+                  <QueuedReasonHint :status="task.status" :reason="task.queued_reason" :paused-reason="task.paused_reason" />
                   <!-- R232: 运行中任务资源徽章 -->
                   <TaskResourceBadge
                     v-if="taskResources[task.id]"
