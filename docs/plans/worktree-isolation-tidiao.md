@@ -18,7 +18,7 @@
 ## tidiao 移植依赖清单（ao-dev 阶段 1 落地后启动）
 
 - [ ] scheduler：`resolveSchedulingCwd` 三处同换 + runTask 前建树 + `UPDATE tasks SET cwd`
-- [ ] cancel/failed 清理路径连带删 worktree（守门：脏树保活标记）
+- [ ] cancel/failed 清理路径连带删 worktree（守门定稿：判「有成果」双查 = status 脏 **或** 相对基分支有未推 commit；销毁执行者=平台钩子非 agent 自觉；脏树 cancel 保活+标遗留+通知）
 - [ ] 空闲暂停 ×worktree：保留现场不销毁，resume 不 rebase
 - [ ] deploy-guard：cwd 在 worktrees/ 下拦 deploy（先于放开并发上线）
 - [ ] SPA：任务卡片/详情露 worktree 路径 + 回合状态（i18n 双语）
@@ -26,4 +26,6 @@
 
 ## 状态
 
-📐 等 ao-dev 阶段 1 灰度 + damo 拍板 D1-D9 → 移植未启动。
+📐 阶段 1 已开工：ao-dev task `74e05c55`（2026-11-29 派，含守门定稿设计），tidiao 移植等灰度。
+
+> damo 2026-11-29 修正两点：①调度权不在平台专属——agent 走 `ao dispatch`/`dispatch-chain` 同为编排主体，平台只兜状态机；②守门能干就干（设计见上）。
