@@ -18,3 +18,7 @@ Public repo (Apache-2.0), single-maintainer. Quick start → [README](README.md)
 - **提交**：直接 main（单人项目），commit message 首行 `feat|fix|docs(scope): ...` + 尾部撤销命令；push 前 `git status` 确认不带 node_modules / `public/` 构建产物
 - **并行派发纪律**：只动分派给你的视图文件 + **自己新建**的 locale 域文件（`locales/<lang>/<你的域>.json`），不改别人的域文件 → 天然无冲突
 - 语言偏好持久化：localStorage `tidiao-lang`；缺 key 自动回落 zh-CN，不报错
+
+## 能力声明（名片）
+
+| 能力声明 / 派发边界 | \`docs/capabilities.md\` —— 当前能力 / 未来方向 / 协助边界 / 平台角色 / 怎么使用 |
